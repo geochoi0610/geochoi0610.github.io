@@ -41,7 +41,10 @@ jobs:
           p = Path('_site/index.html')
           css = 'html body #g4misbox,html body .hud>.level{display:none!important}@media(max-width:1000px){html body .app>.hud{flex-wrap:wrap!important}html body .hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}html body .app>.hud .brand{font-size:16px}}'
           html = p.read_text(encoding='utf-8')
-          p.write_text(html.replace('</head>', '<style id="student-release-surface">'+css+'</style></head>'),encoding='utf-8')
+          assert '</style>' in html, 'Base stylesheet missing'
+          html = html.replace('</style>', '</style><style id="student-release-surface">'+css+'</style>',1)
+          assert 'id="student-release-surface"' in html, 'Student surface was not inserted'
+          p.write_text(html,encoding='utf-8')
           PY
       - name: Setup Pages
         uses: actions/configure-pages@v5
