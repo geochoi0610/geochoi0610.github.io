@@ -27,6 +27,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test -f site-part-03.zip
           mkdir -p _site
           for archive in site-part-*.zip; do
             unzip -q -o "$archive" -d _site
@@ -34,6 +35,9 @@ jobs:
           test -f _site/index.html
           test -f _site/eco-rules.js
           test -f _site/eco-art.js
+          test -f _site/eco-world.js
+          test -f _site/eco-runtime.js
+          test -f _site/eco-towns.js
           test ! -f _site/admin.html
           grep -q '^window.FIREBASE_CONFIG = null;' _site/firebase-config.js
           python3 - <<'PY'
