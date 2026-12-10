@@ -36,11 +36,13 @@ jobs:
           test -f _site/eco-art.js
           test ! -f _site/admin.html
           grep -q '^window.FIREBASE_CONFIG = null;' _site/firebase-config.js
-          printf '\n%s\n' \
-            '/* Student release: keep project rules visible instead of legacy game quests. */' \
-            '#g4misbox,.hud>.level{display:none!important}' \
-            '@media(max-width:1000px){.hud{flex-wrap:wrap!important}.hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}.hud .brand{font-size:16px}}' \
-            >> _site/eco-project.css
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('_site/index.html')
+          css = 'html body #g4misbox,html body .hud>.level{display:none!important}@media(max-width:1000px){html body .app>.hud{flex-wrap:wrap!important}html body .hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}html body .app>.hud .brand{font-size:16px}}'
+          html = p.read_text(encoding='utf-8')
+          p.write_text(html.replace('</head>', '<style id="student-release-surface">'+css+'</style></head>'),encoding='utf-8')
+          PY
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app
