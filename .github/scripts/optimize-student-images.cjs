@@ -94,6 +94,7 @@ function canvasImage(name, dimmed = false) {
   html = replaceOne(html, 'if(x>W||y>H||x+w*z<0||y+h*z<0)return;\n      if(d.flip)', 'if(x>W||y>H||x+w*z<0||y+h*z<0)return;\n      const im=canvasImage(d.img,!lit);if(!im)return;\n      if(d.flip)');
   html = replaceOne(html, 'const m=META[nm],im=IMG[nm];if(!im)return;const p=wpos(x.r+dr,x.c+dc);', 'const m=META[nm],im=canvasImage(nm);if(!im||!m)return;const p=wpos(x.r+dr,x.c+dc);');
   html = replaceOne(html, 'if(!G4||!S||IMG.logi4)return;const im=IMG.truck4_f', 'if(!G4||!S||IMG.logi4||!bList().some(x=>x.type==="store4"&&(x.lv||1)>=2&&!x.building))return;const im=IMG.truck4_f');
+  html = replaceOne(html, '  let im=IMG[img],M=META[img];if(!im||!M)', '  if (!Object.keys(H).length) return;\n  let im=IMG[img],M=META[img];if(!im||!M)');
   html = replaceOne(html, 'eco-art.js?v=20261211-2', 'eco-art.js?v=20261215-1');
   html = replaceOne(html, 'eco-ui.js?v=20261211-2', 'eco-ui.js?v=20261215-1');
 
