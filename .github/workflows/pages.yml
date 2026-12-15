@@ -55,6 +55,8 @@ jobs:
           a = Path('_site/eco-adapter.js')
           a.write_text(a.read_text(encoding='utf-8').replace('townPanel.hide();bridge.restore(state);', 'bridge.restore(state);'),encoding='utf-8')
           PY
+      - name: Optimize startup images
+        run: node .github/scripts/optimize-student-images.cjs _site
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app
