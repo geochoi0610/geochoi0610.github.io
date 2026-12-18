@@ -1,0 +1,261 @@
+diff --git a/eco-art.js b/eco-art.js
+index d55b22c..3fb55ca 100644
+--- a/eco-art.js
++++ b/eco-art.js
+@@ -1,13 +1,15 @@
+-(function(root,factory){const commonjs=typeof module==='object'&&module.exports;const api=factory(commonjs?require('./eco-site-designs.js'):root.EcoCitySiteDesigns);if(commonjs)module.exports=api;if(root)root.EcoCityArt=api;})(typeof globalThis!=='undefined'?globalThis:this,function(siteDesigns){
++(function(root,factory){const commonjs=typeof module==='object'&&module.exports;const api=factory(commonjs?require('./eco-site-designs.js'):root.EcoCitySiteDesigns,commonjs?require('./eco-photo-assets.js'):root.EcoCityPhotoArt);if(commonjs)module.exports=api;if(root)root.EcoCityArt=api;})(typeof globalThis!=='undefined'?globalThis:this,function(siteDesigns,photoArt){
+   'use strict';
+   const images={"eco_civic_v3":{"file":"eco_civic_v3.png","width":1254,"height":1254,"crop":{"x":160,"y":85,"w":934,"h":1088},"foot":[627.201,1172.477],"door":[866.564,1071.355]},"eco_office_v3":{"file":"eco_office_v3.png","width":1254,"height":1254,"crop":{"x":163,"y":85,"w":928,"h":1122},"foot":[627.201,1205.759],"door":[865.285,1086.716]},"eco_share_v3":{"file":"eco_share_v3.png","width":1254,"height":1254,"crop":{"x":137,"y":164,"w":982,"h":984},"foot":[625.922,1148.162],"door":[876.797,1036.795]},"eco_bio_v3":{"file":"eco_bio_v3.png","width":1254,"height":1254,"crop":{"x":94,"y":140,"w":1084,"h":1011},"foot":[785.919,1146.883],"door":[947.196,1087.995]},"eco_purifier_v3":{"file":"eco_purifier_v3.png","width":1254,"height":1254,"crop":{"x":110,"y":91,"w":1091,"h":1094},"foot":[706.554,1085.437],"door":[1073.926,904.962]},"eco_water_v3":{"file":"eco_water_v3.png","width":1254,"height":1254,"crop":{"x":91,"y":341,"w":1070,"h":659},"foot":[920.323,984.315],"door":[1121.277,903.683]},"eco_solarfarm_v3":{"file":"eco_solarfarm_v3.png","width":1254,"height":1254,"crop":{"x":57,"y":187,"w":1126,"h":962},"foot":[670.89,1143.648],"door":[1058.376,687.192]},"eco_windfarm_v3":{"file":"eco_windfarm_v3.png","width":1254,"height":1254,"crop":{"x":221,"y":18,"w":771,"h":1194},"foot":[790.02,1205.094],"door":[907.896,1148.664]},"eco_hydrogen_v3":{"file":"eco_hydrogen_v3.png","width":1330,"height":1182,"crop":{"x":129,"y":42,"w":1098,"h":1090},"foot":[517.37,1126.446],"door":[1067.99,976.332]},"eco_stop_v3":{"file":"eco_stop_v3.png","width":1254,"height":1254,"crop":{"x":129,"y":164,"w":971,"h":939},"foot":[818.862,1101.012],"door":[551.76,963.072]}};
+   const rearVariants={apt:'b_apt',house4a:'b_house1',police:'b_police',fire:'b_fire',school3:'b_school',hospital:'b_hospital'};
+   Object.assign(images,{"eco_solarfarm_v3_rear":{"file":"eco_solarfarm_v3_rear.png","width":1254,"height":1254,"crop":{"x":17,"y":146,"w":1228,"h":1030},"foot":[344,1174]},"eco_windfarm_v3_rear":{"file":"eco_windfarm_v3_rear.png","width":1254,"height":1254,"crop":{"x":237,"y":24,"w":757,"h":1171},"foot":[462,1193]},"eco_hydrogen_v3_rear":{"file":"eco_hydrogen_v3_rear.png","width":1254,"height":1254,"crop":{"x":60,"y":100,"w":1148,"h":1065},"foot":[628,1163]},"eco_bio_v3_rear":{"file":"eco_bio_v3_rear.png","width":1254,"height":1254,"crop":{"x":71,"y":131,"w":1085,"h":998},"foot":[466,1125]},"eco_water_v3_rear":{"file":"eco_water_v3_rear.png","width":1254,"height":1254,"crop":{"x":128,"y":203,"w":1000,"h":839},"foot":[554,1026]},"eco_purifier_v3_rear":{"file":"eco_purifier_v3_rear.png","width":1254,"height":1254,"crop":{"x":81,"y":71,"w":1083,"h":1068},"foot":[647,1138]},"mart_rear":{"file":"mart_rear.png","width":1254,"height":1254,"crop":{"x":100,"y":47,"w":1051,"h":1166},"foot":[541,1212]},"eco_share_v3_rear":{"file":"eco_share_v3_rear.png","width":1254,"height":1254,"crop":{"x":135,"y":161,"w":984,"h":993},"foot":[625,1153]},"eco_civic_v3_rear":{"file":"eco_civic_v3_rear.png","width":1254,"height":1254,"crop":{"x":160,"y":84,"w":935,"h":1091},"foot":[626,1174]},"eco_office_v3_rear":{"file":"eco_office_v3_rear.png","width":1254,"height":1254,"crop":{"x":161,"y":82,"w":931,"h":1130},"foot":[626,1210]},"eco_stop_v3_rear":{"file":"eco_stop_v3_rear.png","width":1254,"height":1254,"crop":{"x":161,"y":166,"w":956,"h":945},"foot":[439,1107]},"cityhall_rear":{"file":"cityhall_rear.png","width":1254,"height":1254,"crop":{"x":34,"y":24,"w":1187,"h":1206},"foot":[627,1230]},"rec6_rear":{"file":"rec6_rear.png","width":1254,"height":1254,"crop":{"x":172,"y":239,"w":910,"h":775},"foot":[627,1010]}});
+   Object.assign(rearVariants,{"eco_solarfarm_v3":"eco_solarfarm_v3_rear","eco_windfarm_v3":"eco_windfarm_v3_rear","eco_hydrogen_v3":"eco_hydrogen_v3_rear","eco_bio_v3":"eco_bio_v3_rear","eco_water_v3":"eco_water_v3_rear","eco_purifier_v3":"eco_purifier_v3_rear","mart":"mart_rear","eco_share_v3":"eco_share_v3_rear","eco_civic_v3":"eco_civic_v3_rear","eco_office_v3":"eco_office_v3_rear","eco_stop_v3":"eco_stop_v3_rear","cityhall":"cityhall_rear","rec6":"rec6_rear"});
+   images["s_recycle_rear"]={"file":"s_recycle_rear.png","width":1254,"height":1254,"crop":{"w":758,"h":853,"y":208,"x":251},"foot":[789,1060]};rearVariants["s_recycle"]="s_recycle_rear";
++  images.eco_stop_v3.mirror = true; // The source's open side is on the lower left.
+   function facing(entry,rotation){const order=['c+','r+','c-','r-'],index=(Math.max(0,order.indexOf(entry))+((rotation%4+4)%4))%4;return{entry:order[index],rear:index>=2,flip:index%2===1};}
+   const drawnSites=new Set(['eco_camp','eco_urbanforest','eco_sportspark','eco_plaza','eco_evcharge','eco_h2charge','eco_rain','eco_resident',
+-    'eco_library','eco_care','eco_repair','eco_cityfarm','eco_smartfarm','eco_play']);
++    'eco_library','eco_care','eco_repair','eco_play']);
++  for(const views of Object.values(photoArt))for(const photo of views)images[photo.name]=photo;
+   function siteGrid(entry,u,v){
+     if(entry==='r+')return [v,1-u];
+     if(entry==='c-')return [1-u,1-v];
+@@ -23,9 +25,7 @@
+   const localBuildings={
+     eco_library:{roof:'#586682',side:'#a49b93',front:'#eee0cc',sign:'책',accent:'#735746',h:39},
+     eco_care:{roof:'#558b83',side:'#b59c79',front:'#f1d5a7',sign:'돌봄',accent:'#805f56',h:32},
+-    eco_repair:{roof:'#765846',side:'#8a938f',front:'#cad1c8',sign:'수리',accent:'#5b675f',h:35},
+-    eco_cityfarm:{roof:'#896349',side:'#9a8166',front:'#e6cca0',sign:'농장',accent:'#675240',h:26},
+-    eco_smartfarm:{roof:'#a5d5c9',side:'#7da89f',front:'#c1e7d8',sign:'스마트팜',accent:'#397366',h:46}
++    eco_repair:{roof:'#765846',side:'#8a938f',front:'#cad1c8',sign:'수리',accent:'#5b675f',h:35}
+   };
+   function drawLocalFacility(type,C,z,at,entry){
+     const building=localBuildings[type];
+@@ -36,11 +36,10 @@
+       if(outline){C.strokeStyle=outline;C.lineWidth=Math.max(.65,z);C.stroke();}
+     };
+     const rect=(a,b,c,d,h,fill,outline)=>shape([[a,b,h],[c,b,h],[c,d,h],[a,d,h]],fill,outline);
+-    const farm=type==='eco_cityfarm',glass=type==='eco_smartfarm';
+     const meadow=type==='eco_urbanforest'||type==='eco_play';
+-    if(meadow||farm||glass)rect(.07,.07,.93,.93,0,meadow?'rgba(138,173,104,.66)':'#82985f');
++    if(meadow)rect(.07,.07,.93,.93,0,'rgba(138,173,104,.66)');
+     else rect(.09,.11,.91,.8,0,'rgba(102,121,89,.22)');
+-    const front=building?(farm ? .47 : .68):.6;
++    const front=building ? .68 : .6;
+     shape([[entry-.055,1],[entry+.055,1],[.56,.84],[.56,front],[.44,front],[.44,.84]],'#eee1c9');
+     if(meadow){
+       for(const [u,v] of [[.19,.23],[.7,.24],[.26,.61],[.75,.65]]){
+@@ -50,12 +49,8 @@
+       }
+       return;
+     }
+-    if(farm)for(const u of [.14,.27,.64,.77]){
+-      rect(u,.55,u+.095,.84,0,'#8d6848','#725439');
+-      for(let v=.58;v<.82;v+=.066)rect(u+.023,v,u+.071,v+.033,0,'#a8c869');
+-    }
+     const {roof,side,front:wall,accent,h,sign}=building;
+-    const l=farm ? .28 : .18,r=1-l,b=farm ? .15 : .19,f=front;
++    const l=.18,r=.82,b=.19,f=front;
+     const face=(axis,depth,start,end,low,high,fill,edge)=>{
+       const p=(t,y)=>axis==='u'?[depth,t,y]:[t,depth,y];
+       shape([p(start,low),p(end,low),p(end,high),p(start,high)],fill,edge);
+@@ -77,16 +72,19 @@
+       C.fillStyle='#f5f4e5';C.font=`bold ${Math.max(4,8*z)}px sans-serif`;C.textAlign='center';C.textBaseline='middle';C.fillText(sign,p.x,p.y);
+     }
+     rect(l-.023,b-.023,r+.023,f+.023,h,roof,wallEdge);
+-    for(const u of [.29,.43,.57,.71])if(u>l&&u<r)shape([[u,b,h+.1],[u,f,h+.1]],null,glass?'#edf7ea':'rgba(224,230,216,.30)');
+-    if(!glass)rect(.43,b+.09,.57,b+.18,h+.4,'#aeb5a6','#737d74');
++    for(const u of [.29,.43,.57,.71])shape([[u,b,h+.1],[u,f,h+.1]],null,'rgba(224,230,216,.30)');
++    rect(.43,b+.09,.57,b+.18,h+.4,'#aeb5a6','#737d74');
+   }
+   function install(B){
+     const M=B.model,P=(r,c)=>B.world(r,c),screen=p=>B.screen(p.x,p.y),clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+     function layout(b){
+       const d=M.descriptor(b.type);if(!d||d.kind!=='building'||d.id==='eco_park'||d.id==='eco_lakepark'||b.building)return null;
+-      const style=profiles[b.type]||profiles[d.id]||{},entry=b.entry||b.eco?.entry||'c+',orientation=facing(entry,B.rotation?B.rotation():B.state()?.eco?.viewRotation||0);
++      const style=profiles[b.type]||profiles[d.id]||{};
++      const roadEntry=d.id==='eco_stop'?M.stopRoadEntry(B.state(),b,B.env):null;
++      const entry=roadEntry||b.entry||b.eco?.entry||'c+',orientation=facing(entry,B.rotation?B.rotation():B.state()?.eco?.viewRotation||0);
+       const frontName=d.img,name=orientation.rear&&rearVariants[frontName]?rearVariants[frontName]:frontName,meta=B.meta[name],art=images[name];
+       if(!meta&&!art)return null;
++      if(art?.mirror)orientation.flip=!orientation.flip;
+       const n=b.n||d.n||1,crop=art?art.crop:{x:0,y:0,w:meta.w,h:meta.h};
+       const foot=art?art.foot:[meta.ax*meta.w,meta.ay*meta.h],rawDoor=art?.door||(doors[frontName]||[.56,.91]).map((f,i)=>f*(i?(art?.height||meta.h):(art?.width||meta.w)));
+       let w=n*128*(style.fill||.88),h=w*crop.h/crop.w;
+@@ -116,22 +114,48 @@
+       if(B.selection()?.k===key){C.strokeStyle='rgba(233,169,44,.95)';C.lineWidth=3;C.beginPath();[[0,0],[0,L.n],[L.n,L.n],[L.n,0]].forEach(([r,c],i)=>{const p=screen(P(b.r+r,b.c+c));if(i)C.lineTo(p.x,p.y);else C.moveTo(p.x,p.y)});C.closePath();C.stroke();}
+       C.restore();return true;
+     }
++    function photoFrame(b,n,photo,flip){
++      const base=n*.92,center=P(b.r+n/2,b.c+n/2);
++      const w=photo.width*128*base/photo.baseWidth,h=photo.height*64*base/photo.baseHeight;
++      const x=flip?photo.width-photo.foot[0]:photo.foot[0];
++      return{x:center.x-w*x/photo.width,y:center.y+32*base-h*photo.foot[1]/photo.height,w,h};
++    }
++    function drawPhoto(photo,rect,flip,at,entrance,z){
++      const C=B.ctx,img=B.images[photo.name];
++      if(!img){B.need(photo.name);return false;}
++      const [u,v]=photo.gate;
++      const points=[at(entrance,1),at(u,.985),at(u,v)];
++      C.save();
++      C.lineJoin='round';C.lineCap='butt';C.beginPath();
++      for(const [i,p] of points.entries()){if(i)C.lineTo(p.x,p.y);else C.moveTo(p.x,p.y);}
++      C.strokeStyle='#c1b59b';C.lineWidth=8*z;C.stroke();C.strokeStyle='#e1d5bb';C.lineWidth=6*z;C.stroke();
++      const p=screen(rect);
++      if(flip){C.translate(p.x+rect.w*z,p.y);C.scale(-1,1);C.drawImage(img,0,0,rect.w*z,rect.h*z);}
++      else C.drawImage(img,p.x,p.y,rect.w*z,rect.h*z);
++      C.restore();
++      return true;
++    }
+     function drawSite(b,n,type) {
+       const C=B.ctx,z=B.scale();
+       const corners=[[0,0],[0,1],[1,1],[1,0]].map(([r,c])=>P(b.r+r*n,b.c+c*n));
+       const xs=corners.map(p=>p.x),ys=corners.map(p=>p.y);
+       const left=Math.min(...xs),top=Math.min(...ys)-64;
+-      const rect={x:left,y:top,w:Math.max(...xs)-left,h:Math.max(...ys)-top};
++      const fallback={x:left,y:top,w:Math.max(...xs)-left,h:Math.max(...ys)-top};
++      const entry=b.entry||b.eco?.entry||'c+';
++      const orientation=facing(entry,B.rotation?B.rotation():B.state()?.eco?.viewRotation||0);
++      const photo=photoArt[type]?.[orientation.rear?1:0];
++      const flip=orientation.flip!==!!photo?.flip;
++      const rect=photo?photoFrame(b,n,photo,flip):fallback;
+       const visible=B.viewport?.(),origin=screen(rect);
+       if(visible&&(origin.x>visible.width||origin.y>visible.height||origin.x+rect.w*z<0||origin.y+rect.h*z<0))return true;
+-      const entry=b.entry||b.eco?.entry||'c+';
+       const offset=b.entryOffset??b.eco?.entryOffset??Math.floor((n-1)/2);
+       const entrance=siteEntrance(entry,clamp(offset,0,n-1),n);
+       function at(u,v,h=0){const [r,c]=siteGrid(entry,u,v),p=screen(P(b.r+r*n,b.c+c*n));return{x:p.x,y:p.y-h*z};}
+       C.save();
+-      if(!siteDesigns.draw(type,{ctx:C,at,scale:z,entrance}))drawLocalFacility(type,C,z,at,entrance);
++      const renderedPhoto=photo&&drawPhoto(photo,rect,flip,at,entrance,z);
++      if(!renderedPhoto&&!siteDesigns.draw(type,{ctx:C,at,scale:z,entrance}))drawLocalFacility(type,C,z,at,entrance);
+       const key=b.k||b.key;
+-      B.rects[key]=rect;
++      B.rects[key]=renderedPhoto?{...rect,spr:photo.name,flip}:fallback;
+       if(B.selection()?.k===key){
+         C.beginPath();corners.forEach((p,i)=>{const q=screen(p);if(i)C.lineTo(q.x,q.y);else C.moveTo(q.x,q.y);});
+         C.closePath();C.strokeStyle='#e9a92c';C.lineWidth=3;C.stroke();
+@@ -173,5 +197,5 @@
+     }
+     return{layout,drawBuilding,drawEntrances,routeFor};
+   }
+-  return{images,profiles,rearVariants,drawnSites,facing,siteGrid,siteEntrance,install};
++  return{images,profiles,rearVariants,drawnSites,photoArt,facing,siteGrid,siteEntrance,install};
+ });
+diff --git a/eco-model.js b/eco-model.js
+index dbed13a..131ae9a 100644
+--- a/eco-model.js
++++ b/eco-model.js
+@@ -377,6 +377,20 @@
+     var details = entranceDetails(row), currentEnv = env || S;
+     return accessAt(S, row, details.entry, details.offset, currentEnv, occupiedCells(S, currentEnv));
+   }
++  // The stop's open side faces the road even when passengers arrive from a separate walkway.
++  function stopRoadEntry(S, b, env) {
++    var details = entranceDetails(b), bus = pathMap(S, 'bus'), roadEntry = null;
++    var currentEnv = env || S;
++    for (var entry of ENTRIES) {
++      for (var offset = 0; offset < details.n; offset++) {
++        var cell = entryCell({ r: b.r, c: b.c, n: details.n, entry: entry, entryOffset: offset });
++        if (!inside(cell.r, cell.c, currentEnv) || !onRoad(S, cell.r, cell.c, currentEnv)) continue;
++        if (bus[keyOf(cell.r, cell.c)]) return entry;
++        if (!roadEntry || entry === details.entry) roadEntry = entry;
++      }
++    }
++    return roadEntry;
++  }
+   function selectEntrance(S, b, env, occupied, keepCurrent) {
+     var details = entranceDetails(b), current = accessAt(S, b, details.entry, details.offset, env, occupied);
+     // A bus stop uses a walking entrance when available for its transfer route.
+@@ -478,10 +492,7 @@
+       if (blockedByBuilding(S, rr, cc, ignoreKey)) return fail('다른 시설과 겹칩니다.');
+       if (['walk', 'bike', 'bus', 'tram'].some(function (kind) { return pathMap(S, kind)[k]; })) return fail('이동 경로가 있는 자리는 먼저 경로를 지워 주세요.');
+     }
+-    if (d.id === 'eco_stop') {
+-      var adjacent = DIRECTIONS.some(function (v) { return inside(r + v[0], c + v[1], env) && onRoad(S, r + v[0], c + v[1], env); });
+-      if (!adjacent) return fail('버스정류장은 도로 옆에 배치해 주세요.');
+-    }
++    if (d.id === 'eco_stop' && !stopRoadEntry(S, { r: r, c: c, n: n }, env)) return fail('버스정류장은 도로 옆에 배치해 주세요.');
+     var cost = ignoreKey ? 0 : constructionCost(d, n);
+     if (money(S) < cost) return fail('예산이 부족합니다. 필요한 예산: ' + cost);
+     return success('', { id: d.id, n: n, cost: cost });
+@@ -909,7 +920,7 @@
+     SERVICE_RANGE:SERVICE_RANGE,RESOURCE_RANGE:RESOURCE_RANGE,serviceRadius:serviceRadius,serviceDistance:serviceDistance,withinServiceRange:withinServiceRange,computeLinks:computeLinks,linkStatus:linkStatus,
+     population:population, tileTerrain:tileTerrain, productionIncome:productionIncome, isPassiveHome:isPassiveHome,
+     incomeRate: incomeRate, collectIncome: collectIncome,
+-    buildingList: buildingList, entryCell: entryCell, entryAccess: entryAccess, syncEntrances: syncEntrances, canBuild: canBuild, place: place, move: move, remove: remove,
++    buildingList: buildingList, entryCell: entryCell, entryAccess: entryAccess, stopRoadEntry: stopRoadEntry, syncEntrances: syncEntrances, canBuild: canBuild, place: place, move: move, remove: remove,
+     resizePark: resizePark, paint: paint, applyUpgrade: applyUpgrade, removeUpgrade: removeUpgrade, reuse: reuse,
+     setInfo: setInfo, addLink: addLink, removeLink: removeLink, findRoute: findRoute, availableArea: availableArea,
+     ageInfo:ageInfo, advanceTime:advanceTime, pendingAgeAlerts:pendingAgeAlerts, acknowledgeAgeAlert:acknowledgeAgeAlert,
+diff --git a/eco-photo-assets.js b/eco-photo-assets.js
+new file mode 100644
+--- /dev/null
++++ b/eco-photo-assets.js
+@@ -0,0 +1,18 @@
++// Generated by pack-photo-assets.py.
++(function (root, factory) {
++  const assets = factory();
++  if (typeof module === 'object' && module.exports) module.exports = assets;
++  if (root) root.EcoCityPhotoArt = assets;
++})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
++  'use strict';
++  return {
++    "eco_camp": [{"name":"city-photo-camp-front","file":"city-photo-camp-front.webp","width":400,"height":246,"baseWidth":398,"baseHeight":240.8,"foot":[199.5,246],"gate":[0.64,0.92]},{"name":"city-photo-camp-rear","file":"city-photo-camp-rear.webp","width":400,"height":247,"baseWidth":399,"baseHeight":244.0,"foot":[199.5,246],"gate":[0.58,0.92]}],
++    "eco_urbanforest": [{"name":"city-photo-urbanforest-front","file":"city-photo-urbanforest-front.webp","width":400,"height":396,"baseWidth":389,"baseHeight":266.0,"foot":[205.0,395],"gate":[0.73,0.92]},{"name":"city-photo-urbanforest-rear","file":"city-photo-urbanforest-rear.webp","width":400,"height":370,"baseWidth":391,"baseHeight":264.8,"foot":[198.0,369],"gate":[0.73,0.92]}],
++    "eco_rain": [{"name":"city-photo-rain-front","file":"city-photo-rain-front.webp","width":250,"height":184,"baseWidth":250,"baseHeight":138.5,"foot":[121.0,184],"gate":[0.34,0.92]},{"name":"city-photo-rain-rear","file":"city-photo-rain-rear.webp","width":250,"height":184,"baseWidth":250,"baseHeight":139.0,"foot":[126.0,183],"gate":[0.34,0.92]}],
++    "eco_repair": [{"name":"city-photo-repair-front","file":"city-photo-repair-front.webp","width":250,"height":200,"baseWidth":236,"baseHeight":117.5,"foot":[106.5,199],"gate":[0.48,0.92]},{"name":"city-photo-repair-rear","file":"city-photo-repair-rear.webp","width":250,"height":196,"baseWidth":242,"baseHeight":141.25,"foot":[116.0,196],"gate":[0.52,0.92]}],
++    "eco_care": [{"name":"city-photo-care-front","file":"city-photo-care-front.webp","width":250,"height":158,"baseWidth":246,"baseHeight":107.5,"foot":[123.0,158],"gate":[0.55,0.92]},{"name":"city-photo-care-rear","file":"city-photo-care-rear.webp","width":250,"height":159,"baseWidth":248,"baseHeight":112.0,"foot":[121.0,159],"gate":[0.55,0.92]}],
++    "eco_sportspark": [{"name":"city-photo-sportspark-front","file":"city-photo-sportspark-front.webp","width":400,"height":315,"baseWidth":398,"baseHeight":280.8,"foot":[202.0,314],"gate":[0.73,0.92]},{"name":"city-photo-sportspark-rear","file":"city-photo-sportspark-rear.webp","width":400,"height":315,"baseWidth":398,"baseHeight":280.8,"foot":[200.5,314],"gate":[0.73,0.92]}],
++    "eco_plaza": [{"name":"city-photo-plaza-front","file":"city-photo-plaza-front.webp","width":400,"height":313,"baseWidth":398,"baseHeight":257.2,"foot":[198.5,312],"gate":[0.46,0.92]},{"name":"city-photo-plaza-rear","file":"city-photo-plaza-rear.webp","width":400,"height":315,"baseWidth":399,"baseHeight":260.8,"foot":[202.5,314],"gate":[0.46,0.92]}],
++    "eco_resident": [{"name":"city-photo-resident-front","file":"city-photo-resident-front.webp","width":250,"height":209,"baseWidth":244,"baseHeight":133.25,"foot":[124.5,209],"gate":[0.49,0.92]},{"name":"city-photo-resident-rear","file":"city-photo-resident-rear.webp","width":250,"height":207,"baseWidth":246,"baseHeight":139.75,"foot":[126.0,207],"gate":[0.49,0.92]}]
++  };
++});
+diff --git a/eco-ui.js b/eco-ui.js
+index e7b65ac..92632ee 100644
+--- a/eco-ui.js
++++ b/eco-ui.js
+@@ -113,8 +113,9 @@
+     const serviceRadius = source => typeof model.serviceRadius === "function" ? model.serviceRadius(source) : isPower(source) || isWater(source) ? 15 : 10;
+     const withinRange = (a,b) => !a || !b ? null : typeof model.withinServiceRange === "function" ? model.withinServiceRange(a,b) : Math.hypot(a.r + (a.n || 1) / 2 - b.r - (b.n || 1) / 2,a.c + (a.n || 1) / 2 - b.c - (b.n || 1) / 2) <= serviceRadius(a);
+     const image = d => {
+-      if (!d.img || global.EcoCityArt?.drawnSites?.has(d.id)) return '<span class="eco-art-symbol" aria-hidden="true">' + esc(d.icon || "🏙️") + '</span>';
+-      const src = /[/.]/.test(d.img) ? d.img : "assets/" + d.img + (/^eco_.+_v[23]$/.test(d.img) ? ".png" : /^eco_(water|recycler|share|solarfarm|windfarm|hydrogen|lakepark|bio|purifier|civic|office)$/.test(d.img) ? ".svg" : ".webp");
++      const photo=global.EcoCityArt?.photoArt?.[d.id]?.[0];
++      if (!photo && (!d.img || global.EcoCityArt?.drawnSites?.has(d.id))) return '<span class="eco-art-symbol" aria-hidden="true">' + esc(d.icon || "🏙️") + '</span>';
++      const src = photo ? 'assets/' + photo.file : /[/.]/.test(d.img) ? d.img : "assets/" + d.img + (/^eco_.+_v[23]$/.test(d.img) ? ".png" : /^eco_(water|recycler|share|solarfarm|windfarm|hydrogen|lakepark|bio|purifier|civic|office)$/.test(d.img) ? ".svg" : ".webp");
+       const image = global.ECO_STARTUP_MAP_IMAGES?.[d.img] || src;
+       return '<img src="' + attr(image) + '" alt="" draggable="false" loading="lazy" decoding="async" fetchpriority="low">';
+     };
+diff --git a/index.html b/index.html
+index 57e3867..2635d7a 100644
+--- a/index.html
++++ b/index.html
+@@ -383,14 +383,15 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ <div class="veil" id="veil" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+ 
+ <script src="startup-map-b2b7225d1624.js"></script>
+-<script src="eco-model.js?v=city-polish-1"></script>
++<script src="eco-model.js?v=city-photo-1"></script>
+ <script src="eco-world.js?v=city-polish-1"></script>
+ <script src="eco-runtime.js?v=20261211-2"></script>
+ <script src="eco-towns.js?v=city-expansion-1"></script>
+ <script src="eco-site-designs.js?v=city-polish-1"></script>
+-<script src="eco-art.js?v=city-polish-1"></script>
++<script src="eco-photo-assets.js?v=city-photo-1"></script>
++<script src="eco-art.js?v=city-photo-1"></script>
+ <script src="eco-rules.js?v=city-polish-1"></script>
+-<script src="eco-ui.js?v=city-polish-1"></script>
++<script src="eco-ui.js?v=city-photo-1"></script>
+ <script src="eco-traffic.js?v=city-polish-1"></script>
+ <script src="eco-adapter.js?v=city-polish-1"></script>
+ <script src="eco-music.js?v=20261211-2"></script>
+@@ -7429,7 +7430,7 @@ try{const w=MW.find(x=>x.id==="l3");if(w){w.text="우리 도시가 얼마나 커
+ 
+ 
+ /* ===== Sustainable city project: stage 1 palette / routes / building improvements ===== */
+-if (!window.EcoCityModel || !window.EcoCityWorld || !window.EcoCityRuntime || !window.EcoCityTowns || !window.EcoCitySiteDesigns || !window.EcoCityArt || !window.EcoCityRules || !window.EcoCityUI || !window.EcoCityAdapter) {
++if (!window.EcoCityModel || !window.EcoCityWorld || !window.EcoCityRuntime || !window.EcoCityTowns || !window.EcoCitySiteDesigns || !window.EcoCityPhotoArt || !window.EcoCityArt || !window.EcoCityRules || !window.EcoCityUI || !window.EcoCityAdapter) {
+   document.getElementById('loading').textContent = '설계 도구를 불러오지 못했어요. 새로고침해 주세요.';
+   throw new Error('Missing sustainable-city project modules');
+ }

@@ -63,6 +63,12 @@ jobs:
         run: |
           git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-polish.patch
           git -c core.autocrlf=false apply --directory=_site .github/patches/city-polish.patch
+      - name: Install realistic facility artwork
+        shell: bash
+        run: |
+          git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-photoreal.patch
+          git -c core.autocrlf=false apply --directory=_site .github/patches/city-photoreal.patch
+          cp .github/city-photos/city-photo-*.webp _site/assets/
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app
