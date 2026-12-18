@@ -43,13 +43,9 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           p = Path('_site/index.html')
-          css = 'html body #g4misbox,html body .hud #bdg,html body .hud #lv,html body .hud .xpbar{display:none!important}@media(max-width:1000px){html body .app>.hud{flex-wrap:wrap!important}html body .hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}html body .app>.hud .brand{font-size:16px}}'
           html = p.read_text(encoding='utf-8')
           html = html.replace('acctInit=()=>h.openTowns(false);', '')
           html = html.replace('restore:value=>{S=value;connDirty=true;}', 'restore:value=>{S=value;g4St();originalMigrate();connDirty=true;}')
-          assert '</style>' in html, 'Base stylesheet missing'
-          html = html.replace('</style>', '</style><style id="student-release-surface">'+css+'</style>',1)
-          assert 'id="student-release-surface"' in html, 'Student surface was not inserted'
           html = html.replace('eco-adapter.js?v=20261211-2', 'eco-adapter.js?v=20261211-3')
           p.write_text(html,encoding='utf-8')
           a = Path('_site/eco-adapter.js')
@@ -57,6 +53,11 @@ jobs:
           PY
       - name: Optimize startup images
         run: node .github/scripts/optimize-student-images.cjs _site
+      - name: Apply classroom expansion
+        shell: bash
+        run: |
+          git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-expansion.patch
+          git -c core.autocrlf=false apply --directory=_site .github/patches/city-expansion.patch
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app

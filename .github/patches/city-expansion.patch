@@ -1,0 +1,1762 @@
+diff --git a/eco-adapter.js b/eco-adapter.js
+index fd53430..5dc7560 100644
+--- a/eco-adapter.js
++++ b/eco-adapter.js
+@@ -43,16 +43,39 @@
+       }
+       return civicCache;
+     }
++    function isTownOpen() { return !townStore || Boolean(townStore.current); }
++    function isPlaying() { return isTownOpen() && !ruleState()?.gameOver; }
++    function captureCity() {
++      return new Promise((resolve, reject) => {
++        const canvas = bridge.canvas;
++        if (!canvas.width || !canvas.height || !canvas.toBlob) {
++          reject(new Error('지도가 표시된 뒤 다시 눌러 주세요.'));
++          return;
++        }
++        canvas.toBlob(blob => {
++          if (blob) resolve(blob);
++          else reject(new Error('도시 그림을 만들지 못했어요. 다시 시도해 주세요.'));
++        }, 'image/png');
++      });
++    }
+     let incomeTimer=null,incomeAt=0,incomeState=null,incomeDirty=false,incomeSavedAt=0;
+     function resetIncomeClock(){incomeAt=Date.now();incomeState=bridge.state();}
+     function collectIncome(){
+       const S=bridge.state(),now=Date.now();
+-      if(!S?.eco||document.hidden||incomeState!==S||(townStore&&!townStore.current)||townPanel?.isOpen()){resetIncomeClock();return;}
++      if(!S?.eco||document.hidden||incomeState!==S||!isPlaying()||townPanel?.isOpen()||ui?.isTutorialOpen?.()){resetIncomeClock();return;}
+       const seconds=Math.floor(Math.max(0,now-incomeAt)/1000);
+       if(seconds<1)return;
+       incomeAt+=seconds*1000;
+-      const result=M.collectIncome(S,seconds,env);
+       const happiness=R.advance(S,seconds,env);
++      if (happiness.gameOver) {
++        finishStroke();
++        pendingBuilding = null;
++        setTool(null);
++        bridge.save();
++        render();
++        return;
++      }
++      M.collectIncome(S,seconds,env);
+       const season=RT?RT.advanceSeason(S,seconds):null;
+       if(season?.changed){bridge.toast(season.name+'이 되었어요.');bridge.invalidate();}
+       if(happiness.newTitle)bridge.toast('새 칭호를 얻었어요: '+happiness.newTitle);
+@@ -138,6 +161,7 @@
+       return true;
+     }
+     function commit(fn, label) {
++      if (!isPlaying()) return { ok: false, message: '이 동네의 설계가 종료되었어요.' };
+       const before = snapshot();
+       let result;
+       try {
+@@ -164,6 +188,7 @@
+       return result;
+     }
+     function restoreHistory(from, to) {
++      if (!isPlaying()) return;
+       if (stroke) finishStroke();
+       if (!from.length) return;
+       to.push(snapshot());
+@@ -196,6 +221,7 @@
+         active = null; movingKey = null;
+         bridge.setBuildTool(null); hint(); render(); return;
+       }
++      if (!isPlaying()) return;
+       const d = M.CATALOG[id];
+       if (!d) return;
+       if (d.kind === 'upgrade') {
+@@ -214,6 +240,7 @@
+       hint(); render();
+     }
+     function startMove(k) {
++      if (!isPlaying()) return;
+       const B = bridge.state().b[k];
+       if (!B || B.type === 'hall') return;
+       selected = k; movingKey = k;
+@@ -249,7 +276,8 @@
+     }
+     function pathKind() {
+       if (!active) return null;
+-      return { road: 'road', eco_walk: 'walk', eco_bike: 'bike', eco_bus: 'bus', eco_conserve: 'conserve' }[active.id] || null;
++      return {road:'road',eco_walk:'walk',eco_bike:'bike',eco_bus:'bus',eco_tram:'tram',
++        eco_conserve:'conserve',eco_river:'river',eco_mountain:'mountain'}[active.id] || null;
+     }
+     function eventCell(e) {
+       const p = bridge.canvasXY(e.clientX, e.clientY);
+@@ -267,7 +295,7 @@
+       return out;
+     }
+     function paintAt(t) {
+-      if (!stroke || !t) return;
++      if (!stroke || !t || !isPlaying()) return;
+       for (const cell of lineCells(stroke.last || t, t)) {
+         const k = cell.r + ',' + cell.c;
+         if (stroke.seen.has(k)) continue;
+@@ -287,6 +315,7 @@
+     }
+     const canvas = bridge.canvas;
+     canvas.addEventListener('pointerdown', e => {
++      if (!isPlaying()) return;
+       const kind = pathKind();
+       if(e.button>0)return;
+       if(!kind){
+@@ -357,6 +386,26 @@
+       ctx.fillStyle = color || '#215c40'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+       ctx.fillText(text,p.x,p.y-9);
+     }
++    function statusIcons(point, icons) {
++      const ctx = bridge.ctx;
++      const spacing = 20;
++      icons.forEach(({symbol, color}, index) => {
++        const x = point.x + (index - (icons.length - 1) / 2) * spacing;
++        const y = point.y - 10;
++        ctx.beginPath();
++        ctx.arc(x, y, 9, 0, Math.PI * 2);
++        ctx.fillStyle = 'rgba(255,255,255,.94)';
++        ctx.fill();
++        ctx.strokeStyle = color;
++        ctx.lineWidth = 1;
++        ctx.stroke();
++        ctx.font = 'bold 11px sans-serif';
++        ctx.textAlign = 'center';
++        ctx.textBaseline = 'middle';
++        ctx.fillStyle = color;
++        ctx.fillText(symbol, x, y + .5);
++      });
++    }
+     function drawPath(cells, color, dashed, icon) {
+       const ctx = bridge.ctx, z = bridge.scale();
+       const set = new Set(cells);
+@@ -384,9 +433,10 @@
+       if(supplyRevision!==changeSerial||supplyState!==S){supplies=M.computeSupplies(S,env);supplyRevision=changeSerial;supplyState=S;}
+       ctx.save();
+       // Geographic districts share the town hall's exact center in world coordinates.
+-      ctx.strokeStyle='rgba(240,250,218,.60)';ctx.lineWidth=Math.max(1,2*z);ctx.setLineDash([8*z,6*z]);
++      ctx.strokeStyle='rgba(240,250,218,.72)';ctx.lineWidth=Math.max(1,2*z);ctx.setLineDash([]);
+       for(const ends of[[[0,0],[64,64]],[[0,64],[64,0]]]){const a=point(...ends[0]),b=point(...ends[1]);ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();}ctx.setLineDash([]);
+-      const sourceTypes=M.CATEGORIES.filter(c=>['energy','water','resource'].includes(c.id)).flatMap(c=>c.items);
++      const sourceTypes=M.CATEGORIES.filter(c=>['energy','water','resource'].includes(c.id))
++        .flatMap(c=>c.items).filter(id=>id!=='eco_evcharge'&&id!=='eco_h2charge');
+       const chosen=M.buildingList(S).find(b=>b.key===selected);
+       const source=chosen&&sourceTypes.includes(chosen.descriptor?.id)?chosen:active&&sourceTypes.includes(active.id)&&hoverCell?{...hoverCell,n:active.size||M.CATALOG[active.id].n,type:active.id,descriptor:M.CATALOG[active.id]}:null;
+       if(S.eco.showRange&&source){
+@@ -401,17 +451,19 @@
+ 
+       drawPath(Object.keys(S.eco.paths.bus || {}),'#8b4bc0',true,'');
+       drawPath(Object.keys(S.eco.paths.bike || {}),'#147d9b',false,'');
++      root.EcoTraffic?.drawTramTracks?.(S,{ctx,point,scale:bridge.scale,env});
+       if(bridge.drawEntrances)bridge.drawEntrances();
+       for(const item of supplies.links){
+         const link=item.link,path=Array.isArray(link.path)?link.path:[],power=link.type==='power-supply';
++        const hydrogen=link.type==='hydrogen-supply';
+         if(!item.from||!item.to)continue;
+         const points=path.filter(p=>p&&Number.isFinite(p.r)&&Number.isFinite(p.c)).map(p=>point(p.r+.5,p.c+.5));
+         if(item.valid){points.unshift(point(item.from.r+item.from.n/2,item.from.c+item.from.n/2));points.push(point(item.to.r+item.to.n/2,item.to.c+item.to.n/2));}
+         if(!points.length)continue;
+-        const offset=(power?-2:2)*z;
+-        ctx.strokeStyle=item.valid?(power?'#dc9e12':'#237cba'):'#b34c3d';ctx.lineWidth=Math.max(2,3*z);ctx.lineJoin='round';ctx.setLineDash(item.valid?[]:[5,4]);
++        const offset=(power?-2:hydrogen?0:2)*z;
++        ctx.strokeStyle=item.valid?(power?'#dc9e12':hydrogen?'#12816c':'#237cba'):'#b34c3d';ctx.lineWidth=Math.max(2,3*z);ctx.lineJoin='round';ctx.setLineDash(item.valid?[]:[5,4]);
+         ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(p.x+offset,p.y):ctx.moveTo(p.x+offset,p.y));ctx.stroke();ctx.setLineDash([]);
+-        if(item.valid&&points.length>1){const progress=(Date.now()/500)%(points.length-1),i=Math.floor(progress),f=progress-i,a=points[i],b=points[i+1];ctx.fillStyle=power?'#ffe673':'#78d7f5';ctx.beginPath();ctx.arc(a.x+(b.x-a.x)*f+offset,a.y+(b.y-a.y)*f,Math.max(2,3*z),0,Math.PI*2);ctx.fill();}
++        if(item.valid&&points.length>1){const progress=(Date.now()/500)%(points.length-1),i=Math.floor(progress),f=progress-i,a=points[i],b=points[i+1];ctx.fillStyle=power?'#ffe673':hydrogen?'#79e4c2':'#78d7f5';ctx.beginPath();ctx.arc(a.x+(b.x-a.x)*f+offset,a.y+(b.y-a.y)*f,Math.max(2,3*z),0,Math.PI*2);ctx.fill();}
+       }
+       if(route?.path?.length){
+         ctx.strokeStyle='#ffbf00';ctx.lineWidth=Math.max(5,10*z);ctx.lineJoin='round';ctx.beginPath();
+@@ -462,17 +514,16 @@
+         }
+         const badges=[];
+         const operation=ruleState().operations[B.uid];
+-        if(operation?.required)badges.push(operation.operating?'운영 중':'운영 중단');
+-        if(supply?.power)badges.push('💡');
+-        if(supply?.water)badges.push('💧');
+-        if(upgrades.eco_insulate||upgrades.insulate)badges.push('단열');
+-        if(upgrades.eco_savewater||upgrades.savewater||upgrades.water)badges.push('💧');
+-        if(e.reused||e.reuse||upgrades.eco_reuse||upgrades.reuse)badges.push('🛠');
+-        if(age.needsRenovation)badges.push('🛠 개선 필요');
+-        const displayName = B.type === 'hall' ? '평택시청' : B.connectionName || e.name || M.descriptor(B.type)?.label;
+-        if(B.type.startsWith('eco_') || e.name || badges.length || selected===B.key){
++        if(operation?.required)badges.push(operation.operating?{symbol:'✓',color:'#266247'}:{symbol:'Ⅱ',color:'#a63d2a'});
++        if(supply?.power)badges.push({symbol:'⚡',color:'#8b5b06'});
++        if(supply?.water)badges.push({symbol:'💧',color:'#176285'});
++        if(supply?.hydrogen)badges.push({symbol:'H₂',color:'#12816c'});
++        if(B.passive)badges.push({symbol:'🌿',color:'#266247'});
++        if(age.needsRenovation)badges.push({symbol:'🛠',color:'#a63d2a'});
++        if(badges.length){
+           const q = rect ? bridge.worldScreen(rect.x+rect.w/2,rect.y) : {x:p.x,y:p.y-40*z};
+-          label({x:q.x,y:q.y-4},[displayName,...badges].filter(Boolean).join(' '),(operation?.required&&!operation.operating)||age.needsRenovation?'#a64f22':'#2e6547');
++          const viewport=bridge.viewport?.();
++          if(!viewport||(q.x>=-40&&q.x<=viewport.width+40&&q.y>=-20&&q.y<=viewport.height+20))statusIcons(q,badges);
+         }
+         if(selected===B.key){
+           const ent=M.entryCell(B), ep=point(ent.r+.5,ent.c+.5);
+@@ -521,7 +572,7 @@
+       agingReady=false;
+     }
+     const api = {
+-      model:M,rules:R,ruleState,state:bridge.state,env,selected:()=>selected,tool:()=>active,rotateView,toggleRange,openTowns:()=>openTowns(true),townName:()=>townStore?.current?.name||'',
++      model:M,rules:R,ruleState,isTownOpen,isPlaying,captureCity,state:bridge.state,env,selected:()=>selected,tool:()=>active,rotateView,toggleRange,openTowns:()=>openTowns(true),townName:()=>townStore?.current?.name||'',
+       setTool,select,commit,refresh:render,focus:bridge.focus,
+       undo:()=>restoreHistory(undoStack,redoStack),redo:()=>restoreHistory(redoStack,undoStack),
+       history:()=>({undo:!!undoStack.length,redo:!!redoStack.length}),
+@@ -531,13 +582,15 @@
+     if(root.EcoCityTowns&&bridge.createTownState){
+       townStore=root.EcoCityTowns.createStore({storage:root.localStorage,crypto:root.crypto});
+       const legacy=bridge.legacyTownState?.();
+-      townPanel=root.EcoCityTowns.mount({store:townStore,onCreateFresh:()=>bridge.createTownState(),onImportLegacy:legacy?.b?()=>JSON.parse(JSON.stringify(legacy)):undefined,onLoad:state=>{
++      townPanel=root.EcoCityTowns.mount({store:townStore,onCreateFresh:()=>bridge.createTownState(),onImportLegacy:legacy?.b?()=>JSON.parse(JSON.stringify(legacy)):undefined,onLoad:(state,details)=>{
+         bridge.restore(state);selected=null;active=null;route=null;hoverCell=null;movingKey=null;undoStack.length=0;redoStack.length=0;waterEffects.clear();changeSerial++;civicCache=null;
+         bridge.clearDialogs();initialize();bridge.updateAccounts();bridge.setSelection(null);bridge.setBuildTool(null);bridge.focusCenter?.();resetIncomeClock();saveState();
++        if (details?.created && !details.imported) ui?.openTutorial?.();
+       }});
+     }
+     bridge.clearLegacyTimers();
+     bridge.installHooks({initialize,render,select,setTool,tap,nextMonth,afterLogin,saveState,openTowns,
++      openTutorial:()=>ui?.openTutorial?.(),openShare:()=>ui?.openShare?.(),
+       place:(r,c)=>{if(active&&M.CATALOG[active.id]?.kind==='building')commit(S=>M.place(S,active.id,r,c,env,active.size));},
+       canPlace:(id,r,c,ignore)=>M.canBuild(bridge.state(),id,r,c,env,ignore?(bridge.state().b[ignore]?.n):active?.size,ignore),
+       costOf:id=>{const d=M.CATALOG[id];return d?{m:d.cost,w:0}:null;},
+diff --git a/eco-art.js b/eco-art.js
+index e3307b7..2bac0fe 100644
+--- a/eco-art.js
++++ b/eco-art.js
+@@ -6,6 +6,7 @@
+   Object.assign(rearVariants,{"eco_solarfarm_v3":"eco_solarfarm_v3_rear","eco_windfarm_v3":"eco_windfarm_v3_rear","eco_hydrogen_v3":"eco_hydrogen_v3_rear","eco_bio_v3":"eco_bio_v3_rear","eco_water_v3":"eco_water_v3_rear","eco_purifier_v3":"eco_purifier_v3_rear","mart":"mart_rear","eco_share_v3":"eco_share_v3_rear","eco_civic_v3":"eco_civic_v3_rear","eco_office_v3":"eco_office_v3_rear","eco_stop_v3":"eco_stop_v3_rear","cityhall":"cityhall_rear","rec6":"rec6_rear"});
+   images["s_recycle_rear"]={"file":"s_recycle_rear.png","width":1254,"height":1254,"crop":{"w":758,"h":853,"y":208,"x":251},"foot":[789,1060]};rearVariants["s_recycle"]="s_recycle_rear";
+   function facing(entry,rotation){const order=['c+','r+','c-','r-'],index=(Math.max(0,order.indexOf(entry))+((rotation%4+4)%4))%4;return{entry:order[index],rear:index>=2,flip:index%2===1};}
++  const drawnSites=new Set(['eco_camp','eco_urbanforest','eco_sportspark','eco_plaza','eco_evcharge','eco_h2charge','eco_rain']);
+   const profiles={eco_apartment:{fill:.58},eco_hall:{fill:.82},hall:{fill:.82},eco_recycler:{fill:.90},eco_stop:{fill:.74},eco_civic:{fill:.78},eco_office:{fill:.70},eco_share:{fill:.82},eco_windfarm:{fill:.68,maxHeight:360}};
+   const doors={apt:[.50,.91],cityhall:[.50,.985],rec6:[.40,.75],house4a:[.51,.88],school3:[.50,.91],s_recycle:[.51,.92],police:[.50,.92],fire:[.57,.92],mart:[.53,.89]};
+   function install(B){
+@@ -24,11 +25,12 @@
+       const R={x:ground.x-(orientation.flip?1-ax:ax)*w,y:ground.y-ay*h,w,h};
+       const doorX=(rawDoor[0]-crop.x)/crop.w;
+       let door={x:R.x+(orientation.flip?1-doorX:doorX)*w,y:R.y+(rawDoor[1]-crop.y)/crop.h*h};
+-      if(orientation.rear){const lo=(1-fill)/2,hi=1-lo,p=entry==='r+'?[hi,.5]:entry==='r-'?[lo,.5]:entry==='c-'?[.5,lo]:[.5,hi];door=P(b.r+p[0]*n,b.c+p[1]*n);}
++      if(orientation.rear||drawnSites.has(d.id)){const lo=(1-fill)/2,hi=1-lo,p=entry==='r+'?[hi,.5]:entry==='r-'?[lo,.5]:entry==='c-'?[.5,lo]:[.5,hi];door=P(b.r+p[0]*n,b.c+p[1]*n);}
+       return{name,frontName,crop,R,n,fill,ground,door,image:B.images[name],orientation};
+     }
+     function drawBuilding(b){
+       const L=layout(b);if(!L)return false;
++      if(drawnSites.has(M.descriptor(b.type).id))return drawSite(b,L.n);
+       const C=B.ctx,z=B.scale(),p=screen({x:L.R.x,y:L.R.y}),R=L.R;
+       const viewport=B.viewport?.();
+       if(viewport&&(p.x>viewport.width||p.y>viewport.height||p.x+R.w*z<0||p.y+R.h*z<0))return true;
+@@ -42,6 +44,80 @@
+       if(B.selection()?.k===key){C.strokeStyle='rgba(233,169,44,.95)';C.lineWidth=3;C.beginPath();[[0,0],[0,L.n],[L.n,L.n],[L.n,0]].forEach(([r,c],i)=>{const p=screen(P(b.r+r,b.c+c));if(i)C.lineTo(p.x,p.y);else C.moveTo(p.x,p.y)});C.closePath();C.stroke();}
+       C.restore();return true;
+     }
++    function drawSite(b,n) {
++      const C=B.ctx,z=B.scale(),type=M.descriptor(b.type).id;
++      const corners=[[0,0],[0,1],[1,1],[1,0]].map(([r,c])=>P(b.r+r*n,b.c+c*n));
++      const xs=corners.map(p=>p.x),ys=corners.map(p=>p.y);
++      const left=Math.min(...xs),top=Math.min(...ys)-40;
++      const rect={x:left,y:top,w:Math.max(...xs)-left,h:Math.max(...ys)-top};
++      const visible=B.viewport?.(),origin=screen(rect);
++      if(visible&&(origin.x>visible.width||origin.y>visible.height||origin.x+rect.w*z<0||origin.y+rect.h*z<0))return true;
++      const at=(r,c,h=0)=>{const p=screen(P(b.r+r*n,b.c+c*n));return {x:p.x,y:p.y-h*z};};
++      function fill(points,color,stroke) {
++        C.beginPath();
++        points.forEach(([r,c,h],i)=>{const p=at(r,c,h);if(i)C.lineTo(p.x,p.y);else C.moveTo(p.x,p.y);});
++        C.closePath();C.fillStyle=color;C.fill();
++        if(stroke){C.strokeStyle=stroke;C.lineWidth=Math.max(1,2*z);C.stroke();}
++      }
++      const square=(r,c,h,w,color,line)=>fill([[r,c],[r,c+w],[r+h,c+w],[r+h,c]],color,line);
++      function oval(r,c,rx,ry,color,height=0) {
++        const p=at(r,c,height);
++        C.fillStyle=color;C.beginPath();C.ellipse(p.x,p.y,rx*z,ry*z,0,0,Math.PI*2);C.fill();
++      }
++      function tent(r,c,color) {
++        fill([[r,c],[r+.24,c],[r+.24,c+.14,25],[r,c+.14,25]],color);
++        fill([[r,c+.14,25],[r+.24,c+.14,25],[r+.24,c+.28],[r,c+.28]],'#bfa25d');
++        fill([[r+.24,c],[r+.24,c+.28],[r+.24,c+.14,25]],'#f5e3be','#746246');
++      }
++      function tree(r,c,name) {
++        const p=at(r,c),m=B.meta[name],img=B.images[name];
++        if(!img){B.need(name);return;}
++        if(!m)return;
++        const w=68*z,h=w*m.h/m.w;
++        C.drawImage(img,p.x-w*m.ax,p.y-h*m.ay,w,h);
++      }
++      C.save();
++      square(.025,.025,.95,.95,type==='eco_camp'||type==='eco_urbanforest'?'#84a365':'#c6c8ba','#78927b');
++      if(type==='eco_camp'){
++        square(.37,.04,.17,.78,'#c9b58b');
++        tent(.11,.20,'#367e76');tent(.54,.50,'#bd7344');
++        oval(.67,.26,15,7,'#706152');oval(.67,.26,8,4,'#ae8055');
++      }else if(type==='eco_urbanforest'){
++        square(.43,.07,.13,.86,'#c0b08b');
++        for(const [r,c,img] of [[.17,.18,'pine1'],[.28,.55,'tree2'],[.2,.79,'tree1'],[.69,.2,'tree3'],[.7,.62,'pine2'],[.81,.82,'tree1']])tree(r,c,img);
++      }else if(type==='eco_sportspark'){
++        square(.11,.13,.78,.74,'#379883','#eef9e9');
++        square(.14,.465,.72,.07,'#e0f4de');
++        oval(.50,.50,18,9,'#d9efe2');oval(.50,.50,15,7,'#379883');
++        square(.2,.14,.6,.12,'#d0a45d');square(.2,.74,.6,.12,'#d0a45d');
++      }else if(type==='eco_plaza'){
++        square(.12,.12,.76,.76,'#ded6be','#a7a58d');
++        for(const k of [.28,.43,.58,.73]){
++          square(k,.12,.009,.76,'#bbb197');square(.12,k,.76,.009,'#bbb197');
++        }
++        oval(.5,.5,30,13,'#889989');oval(.5,.5,24,9,'#61b5ba',3);oval(.5,.5,5,4,'#ddf4f1',9);
++      }else if(type==='eco_rain'){
++        oval(.50,.50,38,19,'#7a9fa4');oval(.50,.50,34,15,'#3882a0',12);oval(.50,.50,27,11,'#65beca',13);
++        fill([[.59,.70],[.76,.70],[.76,.79],[.59,.79]],'#d3e5e2','#59858a');
++      }else{
++        const power=type==='eco_evcharge', color=power?'#277a52':'#197e86';
++        square(.13,.14,.73,.72,'#6e7b7b');
++        square(.21,.46,.58,.035,'#e4f1e4');
++        oval(.44,.67,15,7,'#243e44');
++        fill([[.44,.58],[.44,.76],[.44,.76,27],[.44,.58,27]],color,'#d6eee2');
++        const p=at(.44,.66,16);
++        C.fillStyle='#fff';C.font='bold '+Math.max(10,15*z)+'px sans-serif';
++        C.textAlign='center';C.textBaseline='middle';C.fillText(power?'⚡':'H₂',p.x,p.y);
++      }
++      const key=b.k||b.key;
++      B.rects[key]=rect;
++      if(B.selection()?.k===key){
++        C.beginPath();corners.forEach((p,i)=>{const q=screen(p);if(i)C.lineTo(q.x,q.y);else C.moveTo(q.x,q.y);});
++        C.closePath();C.strokeStyle='#e9a92c';C.lineWidth=3;C.stroke();
++      }
++      C.restore();
++      return true;
++    }
+     function boundaryPoint(p,lo,hi){
+       const r=clamp(p.r,lo,hi),c=clamp(p.c,lo,hi),ds=[Math.abs(p.r-lo),Math.abs(p.c-hi),Math.abs(p.r-hi),Math.abs(p.c-lo)];
+       const side=ds.indexOf(Math.min(...ds)),s=hi-lo;
+@@ -74,6 +150,7 @@
+     function drawEntrances(){
+       const S=B.state(),C=B.ctx,z=B.scale();
+       for(const b of M.buildingList(S)){
++        if(M.descriptor(b.type)?.id==='eco_tree')continue;
+         const L=layout(b);if(!L)continue;
+         let access=M.entryAccess(S,b.key,B.env);if(!access.connected)access=boardingAccess(S,b);if(!access?.connected)continue;
+         const route=routeFor(b,L,access),width=Math.max(5,L.n*7)*z;
+@@ -84,5 +161,5 @@
+     }
+     return{layout,drawBuilding,drawEntrances,routeFor};
+   }
+-  return{images,profiles,rearVariants,facing,install};
++  return{images,profiles,rearVariants,drawnSites,facing,install};
+ });
+diff --git a/eco-model.js b/eco-model.js
+index cf37342..839b978 100644
+--- a/eco-model.js
++++ b/eco-model.js
+@@ -44,22 +44,40 @@
+   item('eco_bio', '바이오 발전소', 'building', 140, 2, 'eco_bio_v3', '🌱', '유기성 자원에서 얻은 연료로 전기를 만듭니다.');
+   item('eco_purifier', '정수장', 'building', 60, 2, 'eco_purifier_v3', '💧', '물을 깨끗하게 처리하여 주민과 시설에 공급합니다.');
+   item('eco_lakepark', '호수공원', 'building', 60, 2, 'eco_lakepark', '🏞️', '호수와 녹지가 어우러져 주민이 자연을 만나고 쉴 수 있는 공원입니다.');
++  item('eco_river', '하천', 'terrain', 4, 1, '', '🌊', '빈 땅에 물길을 이어 그립니다.');
++  item('eco_mountain', '산', 'terrain', 5, 1, '', '⛰️', '빈 땅에 산을 만들고 지형을 설계합니다.');
++  item('eco_tree', '나무', 'building', 2, 1, 'tree1', '🌳', '빈 땅에 나무 한 그루를 심습니다.');
++  item('eco_camp', '캠핑장', 'building', 45, 2, 'park6', '⛺', '주민이 자연 속에서 휴식하는 야영 공간입니다.');
++  item('eco_urbanforest', '도시 숲', 'building', 45, 2, 'forest4', '🌲', '나무가 모여 그늘을 만들고 주민에게 쉼터를 제공합니다.');
++  item('eco_tram', '트램', 'path', 4, 1, '', '🚋', '선로가 두 칸 이상 이어지면 트램이 운행합니다.');
++  item('eco_sportspark', '레포츠 공원', 'building', 55, 2, 'playground', '⚽', '주민이 뛰놀고 운동할 수 있는 공간입니다.');
++  item('eco_care', '돌봄 시설', 'building', 35, 1, 'b_daycare', '🧸', '아이를 돌보고 가족의 생활을 지원합니다.');
++  item('eco_hospital', '병원', 'building', 75, 2, 'hospital', '🏥', '주민을 진료하고 건강을 돌봅니다.');
++  item('eco_cityfarm', '도시 농장', 'building', 35, 2, 'orchard4', '🥕', '가까운 곳에서 먹거리를 기릅니다. 전기와 물이 연결되면 매초 예산 1을 얻습니다.');
++  item('eco_smartfarm', '스마트팜', 'building', 65, 2, 'b_aigreen', '🌱', '환경을 자동으로 조절해 작물을 기릅니다. 전기와 물이 연결되면 매초 예산 2를 얻습니다.');
++  item('eco_evcharge', '전기차 충전소', 'building', 45, 1, 's_busstop', '🔌', '태양광 발전소 또는 풍력 발전소와 전기 공급 경로를 연결하면 운영합니다.');
++  item('eco_h2charge', '수소차 충전소', 'building', 55, 1, 'warehouse', '🫧', '수소 발전소와 수소 공급 경로를 연결하면 운영하는 수업용 모형입니다.');
++  item('eco_rain', '빗물저장시설', 'building', 30, 1, 'eco_water_v3', '🌧️', '빗물을 모아 청소와 물주기에 쓸 물을 공급합니다.');
++  item('eco_repair', '수리센터', 'building', 30, 1, 'fac_wood', '🛠️', '고장 난 물건을 고쳐서 버리는 물건을 줄입니다.');
++  item('eco_resident', '주민센터', 'building', 35, 1, 'b_multi', '🤝', '주민이 모여 동네 문제를 토의하고 해결책을 제안합니다.');
++  item('eco_plaza', '광장', 'building', 25, 2, 'z_pav', '🗣️', '주민이 만나고 이야기를 나누는 열린 공간입니다.');
+   Object.freeze(CATALOG);
+   var CATEGORIES = Object.freeze([
+-    { id: 'basic', label: '기본 타일', items: ['road', 'eco_walk', 'eco_conserve'] },
+-    { id: 'green', label: '녹지', items: ['eco_park', 'eco_lakepark'] },
+-    { id: 'transport', label: '대중교통', items: ['eco_bike', 'eco_stop', 'eco_bus'] },
+-    { id: 'energy', label: '에너지 시설', items: ['eco_solarfarm', 'eco_windfarm', 'eco_hydrogen', 'eco_bio'] },
+-    { id: 'water', label: '물 관리 시설', items: ['eco_water', 'eco_purifier'] },
+-    { id: 'resource', label: '자원순환 시설', items: ['eco_sort', 'eco_recycler', 'eco_share'] },
+-    { id: 'infrastructure', label: '기반 시설', items: ['eco_hall', 'eco_civic', 'eco_police', 'eco_fire', 'eco_school'] },
++    { id: 'basic', label: '기본 타일', items: ['road', 'eco_walk', 'eco_conserve', 'eco_river', 'eco_mountain'] },
++    { id: 'green', label: '녹지 시설', items: ['eco_park', 'eco_lakepark', 'eco_tree', 'eco_camp', 'eco_urbanforest'] },
++    { id: 'transport', label: '대중교통', items: ['eco_bike', 'eco_stop', 'eco_bus', 'eco_tram'] },
++    { id: 'energy', label: '에너지 시설', items: ['eco_solarfarm', 'eco_windfarm', 'eco_hydrogen', 'eco_bio', 'eco_evcharge', 'eco_h2charge'] },
++    { id: 'water', label: '물 관리 센터', items: ['eco_water', 'eco_purifier', 'eco_rain'] },
++    { id: 'resource', label: '자원순환 시설', items: ['eco_sort', 'eco_recycler', 'eco_share', 'eco_repair'] },
++    { id: 'infrastructure', label: '기반 시설', items: ['eco_hall', 'eco_civic', 'eco_police', 'eco_fire', 'eco_school', 'eco_library', 'eco_sportspark', 'eco_care', 'eco_hospital'] },
+     { id: 'life', label: '생활 시설', items: ['eco_home', 'eco_apartment'] },
+-    { id: 'commerce', label: '상업 시설', items: ['eco_office', 'eco_shop'] },
++    { id: 'commerce', label: '생산 시설', items: ['eco_office', 'eco_shop', 'eco_cityfarm', 'eco_smartfarm'] },
++    { id: 'participation', label: '주민 참여 시설', items: ['eco_resident', 'eco_plaza'] },
+     { id: 'extras', label: '부가 기능', items: ['eco_solar', 'eco_insulate'] }
+   ].map(function (c) { Object.freeze(c.items); return Object.freeze(c); }));
+   var ALIASES = {
+     house: 'eco_home', twostory: 'eco_home', villa: 'eco_home', apt: 'eco_apartment', yard: 'eco_home', hanok: 'eco_home',
+-    hall: 'eco_hall', police: 'eco_police', fire: 'eco_fire',
++    hall: 'eco_hall', police: 'eco_police', fire: 'eco_fire', hospital: 'eco_hospital', daycare: 'eco_care',
+     school: 'eco_school', park: 'eco_park', p7_park: 'eco_park', park6: 'eco_park',
+     playground: 'eco_play', p7_play: 'eco_play', lib7: 'eco_library', library: 'eco_library',
+     market: 'eco_shop', bakery: 'eco_shop', mart: 'eco_shop', hmart4: 'eco_shop',
+@@ -68,12 +86,16 @@
+   var LEGACY_LABELS = { hall: '평택시청', hospital: '병원', fire: '소방서', police: '경찰서', survey: '측량소',
+     lumber: '벌목장', post: '우체국', museum: '박물관', tower: '전망대', mapboard: '도시 지도 안내판' };
+   var ENTRIES = ['r+', 'r-', 'c+', 'c-'];
+-  var KINDS = { road: 'road', eco_walk: 'walk', eco_bike: 'bike', eco_bus: 'bus', eco_conserve: 'conserve' };
++  var KINDS = { road: 'road', eco_walk: 'walk', eco_bike: 'bike', eco_bus: 'bus', eco_conserve: 'conserve',
++    eco_tram: 'tram', eco_river: 'river', eco_mountain: 'mountain' };
+   var DIRECTIONS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+   var LIFE_BUILDINGS = ['eco_home', 'eco_apartment', 'eco_hall', 'eco_civic', 'eco_police', 'eco_fire',
+-    'eco_school', 'eco_library', 'eco_office', 'eco_shop'];
+-  var RESOURCE_BUILDINGS = ['eco_sort', 'eco_recycler', 'eco_share'];
+-  var INFRASTRUCTURE_BUILDINGS = ['eco_hall', 'eco_civic', 'eco_police', 'eco_fire', 'eco_school'];
++    'eco_school', 'eco_library', 'eco_office', 'eco_shop', 'eco_care', 'eco_hospital', 'eco_sportspark',
++    'eco_cityfarm', 'eco_smartfarm', 'eco_resident'];
++  var RESOURCE_BUILDINGS = ['eco_sort', 'eco_recycler', 'eco_share', 'eco_repair'];
++  var INFRASTRUCTURE_BUILDINGS = ['eco_hall', 'eco_civic', 'eco_police', 'eco_fire', 'eco_school',
++    'eco_library', 'eco_sportspark', 'eco_care', 'eco_hospital', 'eco_resident'];
++  var PRODUCTION = { eco_shop: 1, eco_office: 2, eco_cityfarm: 1, eco_smartfarm: 2 };
+   var SERVICE_RANGE = 15;
+   var RESOURCE_RANGE = 10;
+ 
+@@ -88,6 +110,12 @@
+   function sizeOf(env) { return env && Number.isInteger(env.size) && env.size > 0 ? Math.min(env.size, 256) : 64; }
+   function inside(r, c, env) { var n = sizeOf(env); return Number.isInteger(r) && Number.isInteger(c) && r >= 0 && c >= 0 && r < n && c < n; }
+   function terrain(r, c, env) { return env && typeof env.terrain === 'function' ? env.terrain(r, c) : 'g'; }
++  function tileTerrain(S, r, c, env) {
++    var key = keyOf(r, c);
++    if (pathMap(S, 'river')[key]) return 'w';
++    if (pathMap(S, 'mountain')[key]) return 'm';
++    return terrain(r, c, env);
++  }
+   function inZone(r, c, env) { return !(env && typeof env.inZone === 'function') || !!env.inZone(r, c); }
+   function money(S) { return typeof S.money === 'number' && Number.isFinite(S.money) ? S.money : 0; }
+   // Only completed businesses with two currently valid supply routes earn income.
+@@ -97,11 +125,12 @@
+     var currentEnv = env || S, supplies = computeSupplies(S, currentEnv).byUid;
+     return Object.keys(S.b).reduce(function (rate, key) {
+       var b = S.b[key], p = parseKey(key), d = object(b) && descriptor(b.type);
+-      if (!d || (d.id !== 'eco_office' && d.id !== 'eco_shop') || !p || keyOf(p.r, p.c) !== key || b.building) return rate;
++      var earning = productionIncome(b);
++      if (!d || !earning || !p || keyOf(p.r, p.c) !== key || b.building) return rate;
+       var n = own(b, 'n') ? b.n : d.n;
+       if (!Number.isInteger(n) || n < 1 || n > 8 || !inside(p.r, p.c, currentEnv) || !inside(p.r + n - 1, p.c + n - 1, currentEnv)) return rate;
+       var connected = supplies[b.eco.uid];
+-      return rate + (connected && connected.power && connected.water ? (d.id === 'eco_office' ? 2 : 1) : 0);
++      return rate + (connected && connected.power && connected.water ? earning : 0);
+     }, 0);
+   }
+   function collectIncome(S, wholeSeconds, env) {
+@@ -119,7 +148,7 @@
+   function ecoOf(S) { return object(S.eco) ? S.eco : {}; }
+   function pathMap(S, kind) { var e = ecoOf(S); return e.paths && object(e.paths[kind]) ? e.paths[kind] : {}; }
+   function conservation(S) { var e = ecoOf(S); return e.conservation && object(e.conservation.cells) ? e.conservation.cells : {}; }
+-  function onRoad(S, r, c, env) { return !!((S.roads || {})[keyOf(r, c)]) || terrain(r, c, env) === 'p'; }
++  function onRoad(S, r, c, env) { return !!((S.roads || {})[keyOf(r, c)]) || tileTerrain(S, r, c, env) === 'p'; }
+   function blockedByBuilding(S, r, c, ignoreKey) {
+     return Object.keys(S.b || {}).some(function (key) {
+       if (key === ignoreKey) return false;
+@@ -141,6 +170,16 @@
+   }
+   function newUid(e, used) { var id; do { id = 'eco-b' + e.nextUid++; } while (used.has(id)); return id; }
+   function canonicalType(b) { var d = b && descriptor(b.type); return d ? d.id : b && b.type || 'building'; }
++  function typeId(buildingOrType) {
++    var type = typeof buildingOrType === 'string' ? buildingOrType : buildingOrType && buildingOrType.type;
++    var d = descriptor(type);
++    return d && d.id;
++  }
++  function productionIncome(buildingOrType) { return PRODUCTION[typeId(buildingOrType)] || 0; }
++  function isPassiveHome(b) {
++    var upgrades = b && b.eco && b.eco.upgrades;
++    return typeId(b) === 'eco_home' && !!upgrades && !!upgrades.eco_solar && !!upgrades.eco_insulate;
++  }
+   // Sequence counters survive deletion. Old saves are numbered in installation
+   // order (the model UID), with their original object order as a stable fallback.
+   function ensureSequences(S) {
+@@ -185,7 +224,7 @@
+     if (!Number.isInteger(e.nextLink) || e.nextLink < 1) e.nextLink = 1;
+     if (!object(e.paths)) e.paths = {};
+     if (!object(e.paidPaths)) e.paidPaths = {};
+-    ['walk', 'bike', 'bus', 'road'].forEach(function (k) {
++    ['walk', 'bike', 'bus', 'tram', 'river', 'mountain', 'road'].forEach(function (k) {
+       if (k !== 'road' && !object(e.paths[k])) e.paths[k] = {};
+       if (!object(e.paidPaths[k])) e.paidPaths[k] = {};
+     });
+@@ -299,7 +338,7 @@
+   }
+   function entranceCellFree(S, p, env, occupied) {
+     return inside(p.r, p.c, env) && inZone(p.r, p.c, env) && !occupied.has(keyOf(p.r, p.c)) &&
+-      !conservation(S)[keyOf(p.r, p.c)] && ['w', 'm', 'f'].indexOf(terrain(p.r, p.c, env)) < 0;
++      !conservation(S)[keyOf(p.r, p.c)] && ['w', 'm', 'f'].indexOf(tileTerrain(S, p.r, p.c, env)) < 0;
+   }
+   function accessAt(S, b, entry, offset, env, occupied) {
+     var result = entranceSlot(b, entry, offset), p = result.cell, key = keyOf(p.r, p.c), d = descriptor(b.type);
+@@ -349,13 +388,14 @@
+     return Object.keys(S.b).map(function (key) {
+       var b = S.b[key], p = parseKey(key);
+       if (!p || !object(b)) return null;
+-      var d = descriptor(b.type), label = d ? d.label : (LEGACY_LABELS[b.type] || b.type || '건물');
++      var d = descriptor(b.type), passive = isPassiveHome(b), label = passive ? '패시브 하우스' :
++        d ? d.label : (LEGACY_LABELS[b.type] || b.type || '건물');
+       var connectionName = label + ' ' + b.eco.sequence;
+       var displayName = b.eco.name || connectionName;
+       var row = Object.assign({}, b, p, { key: key, n: b.n || (d && d.n) || 1, uid: b.eco.uid,
+         label: label, name: displayName, displayName: displayName, connectionName: connectionName, sequence: b.eco.sequence,
+         reason: b.eco.reason, entry: b.eco.entry, entryOffset: b.eco.entryOffset,
+-        existing: b.eco.existing, upgrades: b.eco.upgrades, meta: b.eco, descriptor: d });
++        existing: b.eco.existing, upgrades: b.eco.upgrades, passive: passive, meta: b.eco, descriptor: d });
+       row.entryPoint = entryCell(row);
+       return row;
+     }).filter(Boolean);
+@@ -375,7 +415,7 @@
+   function withinServiceRange(a, b, type) {
+     var source = type === 'water-source' && canonicalType(b) === 'eco_water' ? b : a;
+     var radius = type === 'resource' ? RESOURCE_RANGE :
+-      ['power-supply', 'water-supply', 'water-source', 'water-reuse'].indexOf(type) >= 0 ? SERVICE_RANGE : serviceRadius(source);
++      ['power-supply', 'water-supply', 'hydrogen-supply', 'water-source', 'water-reuse'].indexOf(type) >= 0 ? SERVICE_RANGE : serviceRadius(source);
+     return serviceDistanceSquared(a, b) <= radius * radius;
+   }
+   // Population is a snapshot, so removing housing or changing wellbeing is
+@@ -410,13 +450,13 @@
+       var rr = r + dr, cc = c + dc, k = keyOf(rr, cc);
+       if (!inside(rr, cc, env)) return fail('지도 밖에는 배치할 수 없습니다.');
+       if (!inZone(rr, cc, env)) return fail('도시 설계 영역 안에 배치해 주세요.');
+-      var t = terrain(rr, cc, env);
++      var t = tileTerrain(S, rr, cc, env);
+       if (t === 'w' || t === 'm') return fail('물이나 산에는 시설을 배치할 수 없습니다.');
+       if (t === 'f') return fail('숲은 보전 구역으로 지정하고 시설은 빈 땅에 배치해 주세요.');
+       if (onRoad(S, rr, cc, env)) return fail('도로 위에는 시설을 배치할 수 없습니다.');
+       if (conservation(S)[k]) return fail('생태 보전 구역에는 시설을 배치할 수 없습니다.');
+       if (blockedByBuilding(S, rr, cc, ignoreKey)) return fail('다른 시설과 겹칩니다.');
+-      if (pathMap(S, 'walk')[k] || pathMap(S, 'bike')[k] || pathMap(S, 'bus')[k]) return fail('이동 경로가 있는 자리는 먼저 경로를 지워 주세요.');
++      if (['walk', 'bike', 'bus', 'tram'].some(function (kind) { return pathMap(S, kind)[k]; })) return fail('이동 경로가 있는 자리는 먼저 경로를 지워 주세요.');
+     }
+     if (d.id === 'eco_stop') {
+       var adjacent = DIRECTIONS.some(function (v) { return inside(r + v[0], c + v[1], env) && onRoad(S, r + v[0], c + v[1], env); });
+@@ -481,9 +521,10 @@
+   function paint(S, kind, r, c, env, erase) {
+     kind = KINDS[kind] || kind;
+     return edit(S, function (D) {
+-      if (['road', 'walk', 'bike', 'bus', 'conserve'].indexOf(kind) < 0) return fail('올바른 경로·구역 도구를 선택해 주세요.');
++      if (['road', 'walk', 'bike', 'bus', 'tram', 'conserve', 'river', 'mountain'].indexOf(kind) < 0) return fail('올바른 경로·구역 도구를 선택해 주세요.');
+       if (!inside(r, c, env)) return fail('지도 안을 선택해 주세요.');
+       var key = keyOf(r, c), isConserve = kind === 'conserve';
++      var isTerrain = kind === 'river' || kind === 'mountain';
+       var map = isConserve ? D.eco.conservation.cells : kind === 'road' ? D.roads : D.eco.paths[kind];
+       var paid = isConserve ? D.eco.conservation.paid : D.eco.paidPaths[kind];
+       if (erase) {
+@@ -498,20 +539,26 @@
+         return success('선택한 칸을 지웠습니다.', { key: key, kind: kind, refund: refund, changed: true });
+       }
+       if (!isConserve) {
+-        if ((kind==='walk'||kind==='bike') && (onRoad(D,r,c,env)||D.eco.paths.bus[key]))return fail('보행로·자전거도로는 도로·버스노선과 겹칠 수 없습니다.');
++        if ((kind==='walk'||kind==='bike') && (onRoad(D,r,c,env)||D.eco.paths.bus[key]||D.eco.paths.tram[key]))return fail('보행로·자전거도로는 도로·버스노선·트램과 겹칠 수 없습니다.');
+         if ((kind==='road'||kind==='bus') && (D.eco.paths.walk[key]||D.eco.paths.bike[key]))return fail('보행로·자전거도로가 있는 곳에는 도로·버스노선을 그릴 수 없습니다.');
++        if (kind === 'tram' && (D.eco.paths.walk[key] || D.eco.paths.bike[key])) return fail('보행로·자전거도로와 겹치지 않게 트램 선로를 그려 주세요.');
+       }
+       if (map[key] || (kind === 'road' && terrain(r, c, env) === 'p')) return success('', { key: key, kind: kind, cost: 0, changed: false });
+       if (blockedByBuilding(D, r, c)) return fail('시설이 있는 칸에는 그릴 수 없습니다.');
+-      var t = terrain(r, c, env);
++      var t = tileTerrain(D, r, c, env);
+       if (isConserve) {
+         var natural = env && typeof env.natural === 'function' ? env.natural(r, c) : t;
+         if (!(natural === true || natural === 'g' || natural === 'f' || natural === 's') || ['w', 'm', 'p'].indexOf(t) >= 0) return fail('풀밭·숲 등 기존 자연환경을 선택해 주세요.');
+-        if (onRoad(D, r, c, env) || ['walk', 'bike', 'bus'].some(function (k) { return pathMap(D, k)[key]; })) return fail('도로·이동 경로가 있는 칸은 보전 구역으로 지정할 수 없습니다.');
++        if (onRoad(D, r, c, env) || ['walk', 'bike', 'bus', 'tram'].some(function (k) { return pathMap(D, k)[key]; })) return fail('도로·이동 경로가 있는 칸은 보전 구역으로 지정할 수 없습니다.');
+       } else {
+         if (!inZone(r, c, env)) return fail('도시 설계 영역 안에 경로를 그려 주세요.');
+         if (conservation(D)[key]) return fail('생태 보전 구역을 가로질러 그릴 수 없습니다.');
+-        if (kind === 'bus') {
++        if (isTerrain) {
++          if (t !== 'g' && t !== 's' || onRoad(D, r, c, env) ||
++              ['walk', 'bike', 'bus', 'tram'].some(function (k) { return pathMap(D, k)[key]; })) {
++            return fail('하천과 산은 이동 경로나 기존 자연 지형과 겹치지 않는 빈 땅에 그려 주세요.');
++          }
++        } else if (kind === 'bus') {
+           if (!onRoad(D, r, c, env)) return fail('버스노선은 도로 위에 그려 주세요.');
+         } else if (['w', 'm', 'f'].indexOf(t) >= 0) return fail('물·산·숲에는 경로를 그릴 수 없습니다.');
+       }
+@@ -519,20 +566,23 @@
+       var cost = CATALOG[id].cost;
+       if (D.money < cost) return fail('예산이 부족합니다.');
+       map[key] = 1; paid[key] = cost; D.money -= cost;
+-      return success(isConserve ? '생태 보전 구역을 지정했습니다.' : '경로를 연결했습니다.', { key: key, kind: kind, cost: cost, changed: true });
++      return success(isConserve ? '생태 보전 구역을 지정했습니다.' : isTerrain ?
++        CATALOG[id].label + ' 타일을 배치했습니다.' : '경로를 연결했습니다.', { key: key, kind: kind, cost: cost, changed: true });
+     });
+   }
+   function eligibleBuilding(b) { var d = descriptor(b.type); return d && LIFE_BUILDINGS.indexOf(d.id) >= 0; }
+   function upgradeDraft(D, found, id) {
+     var d = CATALOG[id];
+     if (!d || d.kind !== 'upgrade') return fail('적용할 보완 항목을 선택해 주세요.');
+-    if (!found || !eligibleBuilding(found.b)) return fail('주거·기반·상업 시설의 건물을 선택해 주세요.');
++    if (!found || !eligibleBuilding(found.b)) return fail('주거·기반·생산 시설의 건물을 선택해 주세요.');
+     if (found.b.building) return fail('진행 중인 건물 공사가 끝난 뒤 보완 항목을 적용해 주세요.');
+     if (id === 'eco_reuse' && !found.b.eco.existing) return fail('기존 건물 고쳐 쓰기는 기존 건물에 적용합니다.');
+     if (found.b.eco.upgrades[id]) return fail('이미 적용한 보완 항목입니다.');
+     if (D.money < d.cost) return fail('예산이 부족합니다.');
+     found.b.eco.upgrades[id] = true; found.b.eco.upgradeCosts[id] = d.cost; D.money -= d.cost;
+-    return success(d.label + '을(를) 적용했습니다.', { key: found.key, uid: found.b.eco.uid, cost: d.cost });
++    var passive = isPassiveHome(found.b);
++    return success(passive && (id === 'eco_solar' || id === 'eco_insulate') ? '단독 주택이 패시브 하우스로 바뀌었습니다.' :
++      d.label + '을(를) 적용했습니다.', { key: found.key, uid: found.b.eco.uid, cost: d.cost, passive: passive });
+   }
+   function applyUpgrade(S, key, id) {
+     if (id === 'eco_reuse') {
+@@ -658,14 +708,29 @@
+       D.eco.links.splice(at, 1); return success('관계를 삭제했습니다.');
+     });
+   }
+-  var ENERGY_TYPES=['eco_solarfarm','eco_windfarm','eco_hydrogen','eco_bio'];
+-  function supplyTarget(b){var d=b&&descriptor(b.type);return !!d&&LIFE_BUILDINGS.concat(RESOURCE_BUILDINGS,['eco_play']).indexOf(d.id)>=0;}
+-  function supplyPair(a,b,type){
+-    var d=a&&descriptor(a.type);
+-    return !!d&&supplyTarget(b)&&(type==='power-supply'?ENERGY_TYPES.indexOf(d.id)>=0:type==='water-supply'&&(d.id==='eco_water'||d.id==='eco_purifier'));
++  var RENEWABLE_EV_TYPES = ['eco_solarfarm', 'eco_windfarm'];
++  var ENERGY_TYPES = RENEWABLE_EV_TYPES.concat(['eco_hydrogen', 'eco_bio']);
++  var WATER_TYPES = ['eco_water', 'eco_purifier', 'eco_rain'];
++  var SUPPLY_KEYS = Object.freeze({ 'power-supply': 'power', 'water-supply': 'water', 'hydrogen-supply': 'hydrogen' });
++  var UTILITY_TARGETS = LIFE_BUILDINGS.concat(RESOURCE_BUILDINGS, ['eco_play']);
++  function supplyRequirements(buildingOrType) {
++    var id = typeId(buildingOrType);
++    if (id === 'eco_evcharge') return ['power'];
++    if (id === 'eco_h2charge') return ['hydrogen'];
++    return UTILITY_TARGETS.indexOf(id) >= 0 ? ['power', 'water'] : [];
++  }
++  function supplyPair(a, b, type) {
++    var from = typeId(a), to = typeId(b), utility = SUPPLY_KEYS[type];
++    if (!utility || supplyRequirements(b).indexOf(utility) < 0) return false;
++    if (utility === 'hydrogen') return from === 'eco_hydrogen';
++    if (utility === 'water') return WATER_TYPES.indexOf(from) >= 0;
++    return (to === 'eco_evcharge' ? RENEWABLE_EV_TYPES : ENERGY_TYPES).indexOf(from) >= 0;
++  }
++  function emptySupply(target) {
++    return typeId(target) === 'eco_h2charge' ? { power: false, water: false, hydrogen: false } : { power: false, water: false };
+   }
+   function utilityCell(S,p,env,occupied){
+-    return p&&inside(p.r,p.c,env)&&inZone(p.r,p.c,env)&&!occupied.has(keyOf(p.r,p.c))&&!conservation(S)[keyOf(p.r,p.c)]&&['w','m','f'].indexOf(terrain(p.r,p.c,env))<0;
++    return p&&inside(p.r,p.c,env)&&inZone(p.r,p.c,env)&&!occupied.has(keyOf(p.r,p.c))&&!conservation(S)[keyOf(p.r,p.c)]&&['w','m','f'].indexOf(tileTerrain(S,p.r,p.c,env))<0;
+   }
+   function perimeter(b){
+     var out=[];for(var i=0;i<b.n;i++)out.push({r:b.r-1,c:b.c+i},{r:b.r+b.n,c:b.c+i},{r:b.r+i,c:b.c-1},{r:b.r+i,c:b.c+b.n});return out;
+@@ -683,28 +748,29 @@
+   function connectSupply(S,fromUid,toUid,type,env){
+     return edit(S,function(D){
+       var list=buildingList(D),a=list.find(function(b){return b.uid===fromUid||b.key===fromUid;}),b=list.find(function(b){return b.uid===toUid||b.key===toUid;});
+-      if(!a||!b||!supplyPair(a,b,type))return fail('공급 시설과 연결할 주거·기반·상업·자원순환 시설을 선택해 주세요.');
++      if(!a||!b||!supplyPair(a,b,type))return fail('시설의 운영 조건에 맞는 공급 시설과 연결해 주세요.');
+       if(!withinServiceRange(a,b,type))return fail('시설 중심 사이의 거리가 '+SERVICE_RANGE+'칸 이내인 시설만 연결할 수 있습니다.');
+       var path=supplyPath(D,a,b,env);if(!path)return fail('공급 경로를 연결할 공간이 없습니다. 시설 위치나 보전 구역을 확인해 주세요.');
+       var link=D.eco.links.find(function(l){return l.type===type&&l.from===a.uid&&l.to===b.uid;});
+       if(!link){var id;do{id='eco-l'+D.eco.nextLink++;}while(D.eco.links.some(function(l){return l.id===id;}));link={id:id,from:a.uid,to:b.uid,type:type};D.eco.links.push(link);}
+-      link.path=path;link.usage=type==='power-supply'?'전기 공급':a.descriptor.id==='eco_purifier'?'수도 공급':'재이용수 공급';
++      link.path=path;
++      link.usage=type==='power-supply'?'전기 공급':type==='hydrogen-supply'?'수소 공급':
++        a.descriptor.id==='eco_purifier'?'수도 공급':a.descriptor.id==='eco_rain'?'빗물 공급':'재이용수 공급';
+       return success('공급 경로를 연결했습니다.',{id:link.id});
+     });
+   }
+   function computeSupplies(S,env){
+     var list=buildingList(S),byUid={},map=new Map(list.map(function(b){return[b.uid,b];})),occupied=occupiedCells(S,env),links=[];
+-    list.forEach(function(b){if(supplyTarget(b))byUid[b.uid]={power:false,water:false};});
++    list.forEach(function(b){if(supplyRequirements(b).length)byUid[b.uid]=emptySupply(b);});
+     (S.eco.links||[]).forEach(function(link){
+-      if(!link)return;
+-      if(link.type!=='power-supply'&&link.type!=='water-supply')return;
++      if(!link||!own(SUPPLY_KEYS,link.type))return;
+       var a=map.get(link.from),b=map.get(link.to),p=link.path;
+-      var valid=supplyPair(a,b,link.type)&&withinServiceRange(a,b,link.type)&&Array.isArray(p)&&p.length>0&&p.length<=sizeOf(env)*sizeOf(env)&&p.every(function(x){return x&&Number.isInteger(x.r)&&Number.isInteger(x.c);});
++      var valid=supplyPair(a,b,link.type)&&!a.building&&withinServiceRange(a,b,link.type)&&Array.isArray(p)&&p.length>0&&p.length<=sizeOf(env)*sizeOf(env)&&p.every(function(x){return x&&Number.isInteger(x.r)&&Number.isInteger(x.c);});
+       if(valid){
+         var starts=new Set(perimeter(a).map(function(x){return keyOf(x.r,x.c);})),ends=new Set(perimeter(b).map(function(x){return keyOf(x.r,x.c);}));
+         valid=starts.has(keyOf(p[0].r,p[0].c))&&ends.has(keyOf(p[p.length-1].r,p[p.length-1].c))&&p.every(function(x,i){return utilityCell(S,x,env,occupied)&&(!i||Math.abs(x.r-p[i-1].r)+Math.abs(x.c-p[i-1].c)===1);});
+       }
+-      if(valid)byUid[b.uid][link.type==='power-supply'?'power':'water']=true;
++      if(valid)byUid[b.uid][SUPPLY_KEYS[link.type]]=true;
+       links.push({link:link,valid:!!valid,from:a,to:b});
+     });return {byUid:byUid,links:links};
+   }
+@@ -724,7 +790,8 @@
+     Object.keys(map).forEach(function (key) {
+       if (!map[key]) return;
+       var p = parseKey(key);
+-      if (p && inside(p.r, p.c, env) && !occupied.has(key) && !conservation(S)[key] && (kind !== 'bus' || onRoad(S, p.r, p.c, env))) {
++      if (p && inside(p.r, p.c, env) && !occupied.has(key) && !conservation(S)[key] &&
++          ['w', 'm', 'f'].indexOf(tileTerrain(S, p.r, p.c, env)) < 0 && (kind !== 'bus' || onRoad(S, p.r, p.c, env))) {
+         if((kind==='walk'||kind==='bike')&&(onRoad(S,p.r,p.c,env)||pathMap(S,'bus')[key]))return;
+         nodes.add(key);
+       }
+@@ -809,24 +876,25 @@
+     var n = sizeOf(env), occupied = occupiedCells(S, env), out = { total: 0, occupied: 0, roads: 0, paths: 0, conserved: 0, remaining: 0 };
+     for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) {
+       if (!inZone(r, c, env)) continue;
+-      var t = terrain(r, c, env), key = keyOf(r, c);
++      var t = tileTerrain(S, r, c, env), key = keyOf(r, c);
+       if (['w', 'm', 'f'].indexOf(t) >= 0) continue;
+       out.total++;
+       if (occupied.has(key)) out.occupied++;
+       else if (conservation(S)[key]) out.conserved++;
+       else if (onRoad(S, r, c, env)) out.roads++;
+-      else if (pathMap(S, 'walk')[key] || pathMap(S, 'bike')[key] || pathMap(S, 'bus')[key]) out.paths++;
++      else if (['walk', 'bike', 'bus', 'tram'].some(function (kind) { return pathMap(S, kind)[key]; })) out.paths++;
+       else out.remaining++;
+     }
+     return out;
+   }
+   return Object.freeze({ CATEGORIES: CATEGORIES, CATALOG: CATALOG, ensure: ensure, descriptor: descriptor,
+     SERVICE_RANGE:SERVICE_RANGE,RESOURCE_RANGE:RESOURCE_RANGE,serviceRadius:serviceRadius,serviceDistance:serviceDistance,withinServiceRange:withinServiceRange,computeLinks:computeLinks,linkStatus:linkStatus,
+-    population:population,
++    population:population, tileTerrain:tileTerrain, productionIncome:productionIncome, isPassiveHome:isPassiveHome,
+     incomeRate: incomeRate, collectIncome: collectIncome,
+     buildingList: buildingList, entryCell: entryCell, entryAccess: entryAccess, syncEntrances: syncEntrances, canBuild: canBuild, place: place, move: move, remove: remove,
+     resizePark: resizePark, paint: paint, applyUpgrade: applyUpgrade, removeUpgrade: removeUpgrade, reuse: reuse,
+     setInfo: setInfo, addLink: addLink, removeLink: removeLink, findRoute: findRoute, availableArea: availableArea,
+     ageInfo:ageInfo, advanceTime:advanceTime, pendingAgeAlerts:pendingAgeAlerts, acknowledgeAgeAlert:acknowledgeAgeAlert,
+-    separateNetworks:separateNetworks,connectSupply:connectSupply,computeSupplies:computeSupplies,supplyStatus:supplyStatus,useWater:useWater });
++    separateNetworks:separateNetworks,connectSupply:connectSupply,computeSupplies:computeSupplies,supplyStatus:supplyStatus,useWater:useWater,
++    supplyPair:supplyPair,supplyRequirements:supplyRequirements });
+ });
+diff --git a/eco-project.css b/eco-project.css
+index 89ca65b..96fedec 100644
+--- a/eco-project.css
++++ b/eco-project.css
+@@ -144,3 +144,29 @@ dialog.eco-music-dialog{width:min(430px,calc(100% - 32px));max-height:85vh;overf
+ .eco-town-dialog form{display:flex;flex-direction:column;gap:12px;margin-top:18px}.eco-town-dialog label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:700}.eco-town-dialog input:not([type=checkbox]){width:100%;min-height:46px;box-sizing:border-box;padding:10px;border:1px solid #bdcdbf;border-radius:8px;background:#fff;font:inherit;color:#24352c}.eco-town-dialog .eco-town-import{flex-direction:row;align-items:center;font-weight:400;line-height:1.5}.eco-town-import input{width:20px;height:20px;flex:0 0 auto}
+ .eco-town-status{min-height:1.6em;color:#963b2f!important;font-size:13px;line-height:1.5}.eco-town-close{position:absolute;top:10px;right:10px;min-width:44px;font-size:23px!important;line-height:1;padding:0!important}.eco-town-dialog h2{padding-right:42px}
+ .eco-town-form-actions{display:flex;gap:8px}.eco-town-form-actions button{flex:1}.eco-town-current{padding:10px;border-radius:8px;background:#eef5ed}.eco-town-dialog .eco-town-note{font-size:11px;color:#6b756c;margin-top:16px}
++
++dialog.eco-feature-dialog {
++  box-sizing:border-box;width:min(480px,calc(100% - 28px));max-height:calc(100dvh - 28px);
++  margin:auto;padding:22px;border:1px solid #c0d0c3;border-radius:16px;
++  background:#fff;color:#24352c;overflow:auto;box-shadow:0 16px 60px #0004;font:inherit;
++}
++.eco-feature-dialog::backdrop {background:#17352699}
++.eco-feature-dialog header {display:flex;align-items:center;justify-content:space-between;gap:12px}
++.eco-feature-dialog h2 {margin:0;font-size:22px;line-height:1.3}
++.eco-feature-dialog p {margin:13px 0;line-height:1.65;font-size:14px}
++.eco-feature-dialog .eco-dialog-kicker {margin:0 0 6px;color:#42634e;font-size:12px}
++.eco-feature-dialog button,.eco-feature-dialog a {
++  display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;
++  min-height:42px;padding:7px 12px;border:1px solid #bdcbbf;border-radius:9px;
++  background:#f4f8f4;color:#24352c;font:inherit;font-size:13px;text-decoration:none;cursor:pointer;
++}
++.eco-feature-dialog [hidden] {display:none!important}
++.eco-feature-dialog button:disabled {opacity:.5;cursor:default}
++.eco-feature-dialog .eco-primary {background:#2d7451;color:white;border-color:#2d7451}
++.eco-feature-dialog :focus-visible {outline:3px solid #2c6193;outline-offset:2px}
++.eco-dialog-actions {display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:16px}
++dialog.eco-share-dialog {width:min(660px,calc(100% - 28px))}
++.eco-share-dialog img {display:block;width:100%;max-height:53dvh;border-radius:8px;background:#e8f0e9;object-fit:contain}
++.eco-share-dialog header button {width:42px;padding:0;font-size:21px}
++.eco-game-over-dialog h2 {color:#91382e}
++.eco-passive-house strong {font-weight:700}
+diff --git a/eco-rules.js b/eco-rules.js
+index 60f2160..bf1b914 100644
+--- a/eco-rules.js
++++ b/eco-rules.js
+@@ -10,20 +10,26 @@
+   var DISTRICTS = Object.freeze(['지산동', '고덕동', '송탄동', '송북동']);
+   var WORLD_CENTER = Object.freeze({ r: 32, c: 32 });
+   var HOMES = ['eco_home', 'eco_apartment'];
+-  var BUSINESSES = ['eco_office', 'eco_shop'];
+-  var INFRASTRUCTURE = ['eco_hall', 'eco_civic', 'eco_police', 'eco_fire', 'eco_school'];
+-  var RESOURCES = ['eco_sort', 'eco_recycler', 'eco_share'];
+-  var UTILITY_TARGETS = HOMES.concat(BUSINESSES, INFRASTRUCTURE, RESOURCES, ['eco_library', 'eco_play']);
++  var INFRASTRUCTURE = M.CATEGORIES.find(function (category) { return category.id === 'infrastructure'; }).items;
++  var PRODUCTION = M.CATEGORIES.find(function (category) { return category.id === 'commerce'; }).items;
++  var RESOURCES = M.CATEGORIES.find(function (category) { return category.id === 'resource'; }).items;
++  var PARKS = ['eco_park', 'eco_lakepark', 'eco_camp', 'eco_urbanforest', 'eco_sportspark'];
++  var GAME_OVER_SCORE = -50;
++  var SUPPLY_NAMES = Object.freeze({ power: '전기', water: '물', hydrogen: '수소' });
+   var PUBLIC_DEMANDS = [
+-    { type: 'eco_civic', message: '행정 업무와 복지 서비스를 이용할 행정복지센터가 필요합니다.' },
+-    { type: 'eco_police', message: '도난을 예방하고 주민을 지킬 경찰서가 필요합니다.' },
+-    { type: 'eco_fire', message: '화재와 응급 상황에 대응할 소방서가 필요합니다.' },
+-    { type: 'eco_school', message: '아이들이 배울 학교가 필요합니다.' }
++    { type: 'eco_civic', message: '행정 업무를 보거나 복지 상담을 받기 어려워요. 행정복지센터가 필요해요.' },
++    { type: 'eco_police', message: '도난을 예방하고 주민을 지킬 가까운 경찰서가 필요해요.' },
++    { type: 'eco_fire', message: '불이 나면 소방차가 빨리 도착할 수 있도록 소방서를 가까이 지어 주세요.' },
++    { type: 'eco_school', message: '아이들이 멀리 걸어가지 않고 다닐 학교가 필요해요.' },
++    { type: 'eco_library', message: '책을 빌리고 함께 공부할 도서관이 주변에 없어요.' },
++    { type: 'eco_sportspark', message: '안전하게 운동하고 놀 수 있는 레포츠 공원이 필요해요.' },
++    { type: 'eco_care', message: '보호자가 일하거나 늦게 돌아올 때 아이가 지낼 돌봄 시설이 필요해요.' },
++    { type: 'eco_hospital', message: '아프거나 다쳤을 때 빨리 진료받을 가까운 병원이 필요해요.' }
+   ];
+   var FACILITY_CATEGORIES = Object.freeze({
+-    '공원': Object.freeze(['eco_park', 'eco_lakepark']),
+-    '생활시설': Object.freeze(HOMES.concat(BUSINESSES, ['eco_library', 'eco_play'])),
+-    '공공시설': Object.freeze(['eco_civic', 'eco_police', 'eco_fire', 'eco_school'])
++    '공원': Object.freeze(PARKS.filter(function (type) { return type !== 'eco_sportspark'; })),
++    '생활시설': Object.freeze(HOMES.concat(PRODUCTION, ['eco_play'])),
++    '공공시설': Object.freeze(INFRASTRUCTURE.filter(function (type) { return type !== 'eco_hall'; }).concat(['eco_resident', 'eco_plaza']))
+   });
+   // An early small settlement is not judged as imbalanced. Once eight completed
+   // facilities exist, the leading district must hold at least half of them;
+@@ -34,7 +40,8 @@
+   var TITLES = [
+     { score: 100, name: '믿음직한 시장님' },
+     { score: 1000, name: '존경받는 시장님' },
+-    { score: 10000, name: '명예 시장님' }
++    { score: 10000, name: '명예로운 시장님' },
++    { score: 50000, name: '세종대왕' }
+   ];
+ 
+   function object(value) { return value && typeof value === 'object' && !Array.isArray(value); }
+@@ -52,7 +59,9 @@
+     M.ensure(S);
+     if (!object(S.eco.wellbeing)) S.eco.wellbeing = {};
+     var w = S.eco.wellbeing;
+-    if (!nonnegative(w.score)) w.score = 0;
++    if (!Number.isFinite(w.score)) w.score = 0;
++    w.gameOver = w.gameOver === true || w.score <= GAME_OVER_SCORE;
++    if (w.gameOver) w.score = GAME_OVER_SCORE;
+     if (!nonnegative(w.peak)) w.peak = 0;
+     w.peak = Math.max(w.peak, w.score);
+     if (!nonnegative(w.seconds)) w.seconds = 0;
+@@ -99,20 +108,19 @@
+     }
+ 
+     list.forEach(function (b) {
+-      var type = typeOf(b), required = has(UTILITY_TARGETS, type);
++      var requirements = M.supplyRequirements(b), required = requirements.length > 0;
+       var supply = supplies[b.uid] || {};
+-      var power = required ? !!supply.power : true, water = required ? !!supply.water : true;
+-      var reasons = [];
++      var missing = requirements.filter(function (kind) { return !supply[kind]; });
++      var power = !has(missing, 'power'), water = !has(missing, 'water'), hydrogen = !has(missing, 'hydrogen');
++      var reasons = missing.map(function (kind) { return SUPPLY_NAMES[kind] + ' 미공급'; });
+       if (b.building) reasons.push('건설 중');
+-      if (!power) reasons.push('전기 미공급');
+-      if (!water) reasons.push('물 미공급');
+-      var operation = { key: b.key, uid: b.uid, name: b.name, required: required,
+-        operating: !b.building && power && water, power: power, water: water, reasons: reasons };
++      var operation = { key: b.key, uid: b.uid, name: b.name, required: required, requirements: requirements,
++        operating: !b.building && !missing.length, power: power, water: water, hydrogen: hydrogen, reasons: reasons };
+       operations[b.uid] = operation;
+       operations[b.key] = operation;
+     });
+ 
+-    var parks = list.filter(function (b) { return !b.building && has(['eco_park', 'eco_lakepark'], typeOf(b)); });
++    var parks = list.filter(function (b) { return !b.building && has(PARKS, typeOf(b)); });
+     var resources = list.filter(function (b) { return has(RESOURCES, typeOf(b)) && operations[b.uid].operating; });
+     list.forEach(function (b) {
+       var type = typeOf(b), operation = operations[b.uid], district = districtFor(b), group = districtMap[district];
+@@ -127,30 +135,36 @@
+         households.push({ key: b.key, uid: b.uid, name: b.name, district: district,
+           power: operation.power, water: operation.water, park: park, resource: resource, rate: rate });
+       }
+-      var canComplain = has(HOMES, type) || has(BUSINESSES, type) || has(INFRASTRUCTURE, type) || has(RESOURCES, type);
+-      if (!b.building && canComplain && (!operation.power || !operation.water)) {
+-        var missing = [];
+-        if (!operation.power) missing.push('전기');
+-        if (!operation.water) missing.push('물');
++      if (!b.building && operation.required && !operation.operating) {
++        var missing = operation.requirements.filter(function (kind) { return !operation[kind]; })
++          .map(function (kind) { return SUPPLY_NAMES[kind]; });
+         var reason = missing.join('·') + ' 공급이 연결되지 않았습니다.';
+         complain({ id: 'utility:' + b.uid, kind: 'utility', uid: b.uid, key: b.key, district: district,
+           requiredFacility: b.label, requiredFacilityType: type,
+           message: district + ' ' + b.name + ': ' + reason, reason: reason });
+       }
+     });
+-    var hasHall = list.some(function (b) { return !b.building && typeOf(b) === 'eco_hall'; });
++    var completedByType = new Map();
++    list.forEach(function (b) {
++      if (b.building) return;
++      var type = typeOf(b);
++      if (!completedByType.has(type)) completedByType.set(type, []);
++      completedByType.get(type).push(b);
++    });
+     districts.forEach(function (group) {
+       if (!group.households) return;
+-      var demands = PUBLIC_DEMANDS.slice();
+-      if (!hasHall) demands.unshift({ type: 'eco_hall', message: '도시의 문제를 알리고 의견을 나눌 시청이 필요합니다.' });
+-      demands.forEach(function (demand) {
+-        if (demand.type !== 'eco_hall' && list.some(function (b) {
+-          return !b.building && typeOf(b) === demand.type && districtFor(b) === group.name;
+-        })) return;
++      var districtHomes = list.filter(function (b) { return !b.building && has(HOMES, typeOf(b)) && districtFor(b) === group.name; });
++      PUBLIC_DEMANDS.forEach(function (demand) {
++        var facilities = completedByType.get(demand.type) || [];
++        var unserved = districtHomes.filter(function (home) {
++          return !facilities.some(function (facility) { return withinRange(home, facility); });
++        });
++        if (!unserved.length) return;
+         var label = M.descriptor(demand.type).label;
++        var reason = demand.message + ' 주거 시설 ' + unserved.length + '곳의 10타일 이내에 마련해 주세요.';
+         complain({ id: 'public:' + group.name + ':' + demand.type, kind: 'public-facility', district: group.name,
+-          uid: null, key: null, requiredFacility: label, requiredFacilityType: demand.type,
+-          message: group.name + ': ' + demand.message, reason: demand.message });
++          uid: null, key: null, requiredFacility: label, requiredFacilityType: demand.type, unserved: unserved.length,
++          message: group.name + ': ' + reason, reason: reason });
+       });
+     });
+     var totalFacilities = districts.reduce(function (sum, group) { return sum + group.facilityTotal; }, 0);
+@@ -166,28 +180,34 @@
+           message: group.name + ': ' + reason, reason: reason });
+       });
+     }
+-    return { score: w.score, peak: w.peak, rate: households.reduce(function (sum, home) { return sum + home.rate; }, 0),
++    return { score: w.score, peak: w.peak, gameOver: w.gameOver, rate: w.gameOver ? 0 :
++      households.reduce(function (sum, home) { return sum + home.rate; }, 0),
+       title: titleFor(w.peak), population: M.population(S), operations: operations, households: households, complaints: complaints, districts: districts };
+   }
+ 
+   // The caller supplies active play time; saved fractional minutes survive reloads.
+   function advance(S, seconds, env) {
+     var w = ensure(S), before = w.score, oldTitle = titleFor(w.peak), minutes = 0;
+-    if (nonnegative(seconds) && seconds > 0) {
++    if (!w.gameOver && nonnegative(seconds) && seconds > 0) {
+       var elapsed = w.seconds + seconds;
+       minutes = Math.floor(elapsed / 60);
+       w.seconds = elapsed % 60;
+       if (minutes > 0) {
+-        w.score = Math.max(0, w.score + evaluate(S, env).rate * minutes);
++        var rate = evaluate(S, env).rate;
++        if (rate < 0) minutes = Math.min(minutes, Math.ceil((w.score - GAME_OVER_SCORE) / -rate));
++        w.score = Math.max(GAME_OVER_SCORE, w.score + rate * minutes);
++        w.gameOver = w.score <= GAME_OVER_SCORE;
++        if (w.gameOver) w.seconds = 0;
+         w.peak = Math.max(w.peak, w.score);
+         w.totalMinutes += minutes;
+       }
+     }
+     var title = titleFor(w.peak);
+-    return { minutes: minutes, delta: w.score - before, score: w.score, title: title,
++    return { minutes: minutes, delta: w.score - before, score: w.score, title: title, gameOver: w.gameOver,
+       newTitle: title === oldTitle ? null : title };
+   }
+ 
+   return Object.freeze({ ensure: ensure, evaluate: evaluate, advance: advance, DISTRICTS: DISTRICTS,
+-    WORLD_CENTER: WORLD_CENTER, districtFor: districtFor, FACILITY_CATEGORIES: FACILITY_CATEGORIES, IMBALANCE_RULE: IMBALANCE_RULE });
++    WORLD_CENTER: WORLD_CENTER, GAME_OVER_SCORE: GAME_OVER_SCORE, districtFor: districtFor,
++    FACILITY_CATEGORIES: FACILITY_CATEGORIES, IMBALANCE_RULE: IMBALANCE_RULE });
+ });
+diff --git a/eco-towns.js b/eco-towns.js
+index 5392f35..0eea557 100644
+--- a/eco-towns.js
++++ b/eco-towns.js
+@@ -207,7 +207,7 @@
+               state = await store.create(name.value, enteredPin, fresh);
+             } else state = await store.load(name.value, enteredPin);
+             if (attempt !== revision || overlay.hidden) return;
+-            await options.onLoad(state);
++            await options.onLoad(state, {created: mode === "create", imported: Boolean(legacy?.checked)});
+             if (attempt === revision && !overlay.hidden) hide();
+           } catch (error) {
+             if (attempt !== revision || overlay.hidden) return;
+diff --git a/eco-traffic.js b/eco-traffic.js
+index 3f59618..6234ab1 100644
+--- a/eco-traffic.js
++++ b/eco-traffic.js
+@@ -7,9 +7,9 @@
+ }(typeof window !== 'undefined' ? window : typeof globalThis !== 'undefined' ? globalThis : this, function (root) {
+   'use strict';
+   var DELTAS = [[-1, 0], [0, -1], [0, 1], [1, 0]];
+-  var KINDS = ['walk', 'bike', 'car', 'bus'];
+-  var LIMITS = { walk: 20, bike: 10, car: 36, bus: 18 };
+-  var SPEEDS = { walk: 0.55, bike: 1.05, car: 1.35, bus: 0.8 };
++  var KINDS = ['walk', 'bike', 'car', 'bus', 'tram'];
++  var LIMITS = { walk: 20, bike: 10, car: 36, bus: 18, tram: 6 };
++  var SPEEDS = { walk: 0.55, bike: 1.05, car: 1.35, bus: 0.8, tram: 0.66 };
+   function key(r, c) { return r + ',' + c; }
+   function cell(k) { var p = k.split(','); return { r: +p[0], c: +p[1] }; }
+   function terrain(env, r, c) { return env && typeof env.terrain === 'function' ? env.terrain(r, c) : null; }
+@@ -19,6 +19,14 @@
+       (!Number.isFinite(n) || (p.r < n && p.c < n));
+   }
+   function road(S, p, env) { return !!((S.roads || {})[key(p.r, p.c)]) || terrain(env, p.r, p.c) === 'p'; }
++  function tramCells(S, env) {
++    var map = S && S.eco && S.eco.paths && S.eco.paths.tram || {};
++    return Object.keys(map).filter(function (k) {
++      if (!map[k] || !/^\d+,\d+$/.test(k)) return false;
++      var p = cell(k);
++      return valid(p, env) && ['w', 'm', 'f'].indexOf(terrain(env, p.r, p.c)) < 0;
++    });
++  }
+   function populationCounts(total) {
+     total = Math.max(0, Number(total) || 0);
+     return { walk: Math.min(LIMITS.walk, Math.ceil(total / 20)), bike: Math.min(LIMITS.bike, Math.ceil(total / 45)),
+@@ -45,13 +53,17 @@
+     if (!S || KINDS.indexOf(kind) < 0) return [];
+     var paths = S.eco && S.eco.paths || {};
+     var map = paths[kind] || {}, bus = paths.bus || {}, nodes = new Set();
+-    var candidates = Object.keys(map);
++    var candidates = kind === 'tram' ? tramCells(S, env) : Object.keys(map);
+     if (kind === 'car') {
+       candidates = Object.keys(S.roads || {});
+       var size = Number(env && env.size) || 64;
+       for (var rr = 0; rr < size; rr++) for (var cc = 0; cc < size; cc++) if (terrain(env, rr, cc) === 'p') candidates.push(key(rr, cc));
+     }
+     candidates.forEach(function (k) {
++      if (kind === 'tram') {
++        nodes.add(k);
++        return;
++      }
+       if (kind === 'car') {
+         var carPoint = cell(k);
+         if (/^\d+,\d+$/.test(k) && valid(carPoint, env) && road(S, carPoint, env)) nodes.add(k);
+@@ -96,6 +108,61 @@
+     ctx.strokeStyle = color; ctx.lineWidth = width; ctx.beginPath();
+     points.forEach(function (p, i) { if (i) ctx.lineTo(p[0], p[1]); else ctx.moveTo(p[0], p[1]); }); ctx.stroke();
+   }
++  function drawTramTracks(S, options) {
++    var tiles = tramCells(S, options.env);
++    if (!tiles.length) return;
++    var ctx = options.ctx, point = options.point, scale = options.scale;
++    if (!ctx || typeof point !== 'function') return;
++    var z = typeof scale === 'function' ? scale() : 1, gap = Math.max(1.6, z * 4);
++    var set = new Set(tiles), edges = [];
++    tiles.forEach(function (k) {
++      var p = cell(k), r = p.r, c = p.c;
++      var a = point(r + .5, c + .5);
++      if (set.has(key(r + 1, c))) edges.push([a, point(r + 1.5, c + .5)]);
++      if (set.has(key(r, c + 1))) edges.push([a, point(r + .5, c + 1.5)]);
++      var hasNeighbor = DELTAS.some(function (d) { return set.has(key(r + d[0], c + d[1])); });
++      if (!hasNeighbor) edges.push([point(r + .18, c + .5), point(r + .82, c + .5)]);
++    });
++    ctx.save();
++    ctx.setLineDash([]);
++    ctx.lineCap = 'butt';
++    ctx.beginPath();
++    edges.forEach(function (edge) {
++      ctx.moveTo(edge[0].x, edge[0].y);
++      ctx.lineTo(edge[1].x, edge[1].y);
++    });
++    ctx.lineWidth = 2 * gap + Math.max(2, 6 * z);
++    ctx.strokeStyle = '#d7c7ac';
++    ctx.stroke();
++    ctx.beginPath();
++    edges.forEach(function (edge) {
++      var a = edge[0], b = edge[1], dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
++      if (!length) return;
++      var nx = -dy / length, ny = dx / length;
++      for (var i = 1; i <= 5; i++) {
++        var x = a.x + dx * i / 6, y = a.y + dy * i / 6, reach = gap + Math.max(1, z);
++        ctx.moveTo(x - nx * reach, y - ny * reach);
++        ctx.lineTo(x + nx * reach, y + ny * reach);
++      }
++    });
++    ctx.lineWidth = Math.max(1, z * 1.8);
++    ctx.strokeStyle = '#9f8568';
++    ctx.stroke();
++    ctx.beginPath();
++    edges.forEach(function (edge) {
++      var a = edge[0], b = edge[1], dx = b.x - a.x, dy = b.y - a.y, length = Math.hypot(dx, dy);
++      if (!length) return;
++      var nx = -dy / length * gap, ny = dx / length * gap;
++      ctx.moveTo(a.x - nx, a.y - ny);
++      ctx.lineTo(b.x - nx, b.y - ny);
++      ctx.moveTo(a.x + nx, a.y + ny);
++      ctx.lineTo(b.x + nx, b.y + ny);
++    });
++    ctx.lineWidth = Math.max(1, z * 1.7);
++    ctx.strokeStyle = '#48595c';
++    ctx.stroke();
++    ctx.restore();
++  }
+   function circle(ctx, x, y, r, fill, outline) {
+     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+     if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+@@ -153,6 +220,28 @@
+       stroke(ctx, [[x, -1.4], [x + Math.cos(phase) * 0.8, -1.4 + Math.sin(phase) * 0.8]], '#fff', 0.5);
+     });
+   }
++  function tram(ctx) {
++    shadow(ctx, 20);
++    ctx.fillStyle = '#405b68';
++    ctx.fillRect(-4, -8, 8, 7);
++    [-18, 2].forEach(function (x) {
++      ctx.fillStyle = '#fdf1d8';
++      ctx.strokeStyle = '#4c3c58';
++      ctx.lineWidth = .85;
++      roundRect(ctx, x, -13, 17, 12, 2);
++      ctx.fill();
++      ctx.stroke();
++      ctx.fillStyle = '#814ea3';
++      ctx.fillRect(x + .8, -5.5, 15.4, 3.2);
++      ctx.fillStyle = '#88c6df';
++      for (var i = 0; i < 3; i++) ctx.fillRect(x + 2.5 + i * 4.4, -11, 3.3, 4.1);
++      circle(ctx, x + 3.5, -.9, 1.6, '#48525c');
++      circle(ctx, x + 13.5, -.9, 1.6, '#48525c');
++    });
++    stroke(ctx, [[-4, -13], [-1, -17], [4, -17], [6, -13]], '#544862', .9);
++    ctx.fillStyle = '#fbde82';
++    ctx.fillRect(16, -5.4, 2, 2);
++  }
+   function car(ctx, phase, index) {
+     shadow(ctx, 10);
+     var colors = [['#d7754b', '#f2ac7c', '#a94b35'], ['#4d8cbb', '#95c8e3', '#32618b'], ['#e4bd4b', '#f9dd8c', '#b78b36'], ['#d7e4df', '#f4fbf4', '#8fa9a1']];
+@@ -174,7 +263,9 @@
+     var media = root && typeof root.matchMedia === 'function' ? root.matchMedia('(prefers-reduced-motion: reduce)') : null;
+     function stamp(S) {
+       function keys(map) { return Object.keys(map || {}).filter(function (k) { return !!map[k]; }).sort().join(';'); }
+-      var paths = S.eco && S.eco.paths || {}, parts = [keys(S.roads), keys(paths.walk), keys(paths.bike), keys(paths.bus)];
++      var paths = S.eco && S.eco.paths || {}, parts = [
++        keys(S.roads), keys(paths.walk), keys(paths.bike), keys(paths.bus), tramCells(S, options.env).sort().join(';')
++      ];
+       var list = options.model && typeof options.model.buildingList === 'function' ? options.model.buildingList(S) : [];
+       parts.push(list.filter(function (b) { return b.type === 'eco_stop' || b.descriptor && b.descriptor.id === 'eco_stop'; }).map(function (b) { return b.r + ',' + b.c + ',' + (b.n || 1); }).sort().join(';'));
+       var size = Number(options.env && options.env.size) || 64, base = [];
+@@ -187,7 +278,8 @@
+         var routes = routesByKind[kind] || [], slots = routes.map(function (route) { return { route: route, count: 0 }; });
+         // Keep at least one actor on each component when the population allows;
+         // then favor longer connected routes without changing the population cap.
+-        for (var used = 0; used < targets[kind] && slots.length; used++) {
++        var limit = kind === 'tram' ? Math.min(slots.length, LIMITS.tram) : targets[kind];
++        for (var used = 0; used < limit && slots.length; used++) {
+           var next = slots.reduce(function (best, slot) { return slot.count / (slot.route.points.length - 1) < best.count / (best.route.points.length - 1) ? slot : best; }, slots[0]);
+           next.count++;
+         }
+@@ -230,23 +322,24 @@
+       samples.forEach(function (sample) {
+         var kind = sample.actor.kind, facing = sample.dx < 0 ? -1 : 1;
+         ctx.save(); ctx.translate(sample.x, sample.y);
+-        if ((kind === 'bus' || kind === 'car') && (sample.dx || sample.dy)) ctx.rotate(Math.atan2(sample.dy * facing, sample.dx * facing));
++        if ((kind === 'bus' || kind === 'car' || kind === 'tram') && (sample.dx || sample.dy)) ctx.rotate(Math.atan2(sample.dy * facing, sample.dx * facing));
+         ctx.scale(z * facing, z);
+         if (kind === 'walk') walker(ctx, sample.phase, sample.actor.index);
+         else if (kind === 'bike') bicycle(ctx, sample.phase, sample.actor.index);
+         else if (kind === 'car') car(ctx, sample.phase, sample.actor.index);
++        else if (kind === 'tram') tram(ctx);
+         else bus(ctx, sample.phase);
+         ctx.restore();
+       });
+     }
+     function diagnostics() {
+       var counts = { walk: 0, bike: 0, car: 0, bus: 0 }, routes = {};
+-      actors.forEach(function (a) { counts[a.kind]++; });
++      actors.forEach(function (a) { counts[a.kind] = (counts[a.kind] || 0) + 1; });
+       KINDS.forEach(function (kind) { routes[kind] = (routesByKind[kind] || []).length; });
+       return { graphBuilds: buildCount, revision: cacheRevision, population: Math.max(0, population), targets: Object.assign({}, targets), counts: counts, routes: routes,
+         agents: lastSamples.map(function (s) { return Object.assign({}, s, { from: Object.assign({}, s.from), to: Object.assign({}, s.to) }); }) };
+     }
+     return { draw: draw, diagnostics: diagnostics };
+   }
+-  return { create: create, graphRoutes: graphRoutes, populationCounts: populationCounts };
++  return { create: create, graphRoutes: graphRoutes, populationCounts: populationCounts, drawTramTracks: drawTramTracks };
+ }));
+diff --git a/eco-ui.js b/eco-ui.js
+index 1cf95e6..9bfa393 100644
+--- a/eco-ui.js
++++ b/eco-ui.js
+@@ -5,6 +5,18 @@
+   const one = (root, selector) => root.querySelector(selector);
+   const many = (root, selector) => Array.from(root.querySelectorAll(selector));
+   const attr = value => esc(value);
++  const tutorial = [
++    ["지도부터 설계하기", "왼쪽 메뉴에서 하천·산을 골라 지형을 만들고, 녹지에서 나무나 도시 숲을 놓으세요. 이미 설치한 지형은 같은 도구의 ‘구간 지우기’로 되돌릴 수 있어요."],
++    ["사람과 교통 연결하기", "집과 학교를 보행로로 연결해 보세요. 트램 선로를 두 칸 이상 이으면 트램이 달려요. 버스는 정류장과 도로 위 버스 노선이 모두 필요해요."],
++    ["전기·물·연료 공급하기", "시설을 선택하고 공급 시설을 연결하세요. 발전·물 관리 시설은 15타일 이내로 공급해요. 전기차 충전소는 태양광·풍력 발전소에서 전기를, 수소차 충전소는 수소 발전소에서 수소를 공급받으면 운영해요."],
++    ["주택을 패시브 하우스로 바꾸기", "단독 주택을 선택하고 ‘건물 보완’에서 태양광 설치와 단열 보강을 모두 적용하세요. 두 가지가 갖춰지면 패시브 하우스로 바뀌어요."],
++    ["민원과 행복 지수 확인하기", "건물 위의 ✓는 운영 중, Ⅱ는 운영 중단 표시예요. 주택 주변 10타일에 공원·운영 중인 자원순환 시설과 필요한 기반 시설을 배치해 보세요. 시청은 거리별 민원 대상에서 제외돼요. 행복 지수가 −50에 도달하면 도시 운영이 종료돼요."],
++    ["완성한 도시 공유하기", "상단 ‘도시 자랑하기’에서 현재 지도 화면을 캡처할 수 있어요. 공유 메뉴로 보낼 곳을 고르거나 PNG를 저장해 제출할 곳에 첨부하세요."]
++  ];
++  const canErase = descriptor => ["path","zone","terrain"].includes(descriptor.kind);
++  const utilityTypes = ["power","water","hydrogen"];
++  const utilityName = {power:"전기",water:"물",hydrogen:"수소"};
++  const isUtilityLink = type => utilityTypes.some(kind => type === kind + "-supply");
+ 
+   function mount(api) {
+     const model = api.model;
+@@ -66,6 +78,8 @@
+     let routeMode = "walk";
+     const drafts = new Map();
+     let conservationDraft = null;
++    let tutorialDialog, shareDialog, endDialog;
++    let tutorialStep = 0, shareObjectUrl = "", shareSequence = 0, gameOverTown = null;
+ 
+     const catalog = () => model.CATALOG || {};
+     const categories = () => model.CATEGORIES || [];
+@@ -74,26 +88,32 @@
+     const list = () => model.buildingList(state());
+     const selected = () => list().find(item => item.key === api.selected()) || null;
+     const desc = item => item && (item.descriptor || model.descriptor(item.type));
++    const itemId = item => desc(item)?.id;
+     const label = item => item.connectionName || item.displayName || item.name || item.label || item.type;
+     const isId = (item, fragment) => !!item && !!desc(item) && (desc(item).id === fragment || desc(item).id.endsWith("_" + fragment));
+-    const isLife = item => !!item && ["eco_home","eco_apartment","eco_school","eco_library","eco_shop","eco_office","eco_hall","eco_civic","eco_police","eco_fire","eco_play"].includes((desc(item) || {}).id);
+-    const isPark = item => !!item && /park/.test((desc(item) || {}).id || "");
+-    const isWater = item => !!item && ["eco_water","eco_purifier"].includes((desc(item) || {}).id);
++    const isLife = item => ["eco_home","eco_apartment","eco_school","eco_library","eco_shop","eco_office","eco_hall","eco_civic","eco_police","eco_fire","eco_play","eco_sportspark","eco_care","eco_hospital","eco_cityfarm","eco_smartfarm","eco_resident"].includes(itemId(item));
++    const isPark = item => ["eco_park","eco_lakepark","eco_camp","eco_urbanforest","eco_sportspark","eco_plaza"].includes(itemId(item));
++    const isWater = item => ["eco_water","eco_purifier","eco_rain"].includes(itemId(item));
+     const isReclaimedWater = item => !!item && (desc(item) || {}).id === "eco_water";
+     const isPower = item => !!item && ["eco_solarfarm","eco_windfarm","eco_hydrogen","eco_bio"].includes((desc(item) || {}).id);
+     const supply = item => model.supplyStatus(state(),item.uid || item.key,env());
+     const isSort = item => !!item && /sort/.test((desc(item) || {}).id || "");
+     const isRecycler = item => !!item && /recycl/.test((desc(item) || {}).id || "");
+     const isShare = item => !!item && /share/.test((desc(item) || {}).id || "");
+-    const isResource = item => !!item && ["eco_sort","eco_recycler","eco_share"].includes((desc(item) || {}).id);
+-    const isSupplyTarget = item => isLife(item) || isResource(item);
+-    const needsUtilities = item => isResource(item) || !!item && ["eco_hall","eco_civic","eco_police","eco_fire","eco_school"].includes((desc(item) || {}).id);
++    const isResource = item => ["eco_sort","eco_recycler","eco_share","eco_repair"].includes(itemId(item));
++    const utilityInputs = item => typeof model.supplyRequirements === "function" ? model.supplyRequirements(item) : (isLife(item) || isResource(item) ? ["power","water"] : []);
++    const isSupplyTarget = item => item && utilityInputs(item).length > 0;
++    const needsUtilities = item => isResource(item) || ["eco_hall","eco_civic","eco_police","eco_fire","eco_school"].includes(itemId(item));
++    const sourceFor = (item,kind) => kind === "power" ? isPower(item) : kind === "water" ? isWater(item) : itemId(item) === "eco_hydrogen" && typeof model.supplyPair === "function";
++    const canSupply = (from,to,kind) => typeof model.supplyPair === "function"
++      ? model.supplyPair(from,to,kind + "-supply")
++      : sourceFor(from,kind) && utilityInputs(to).includes(kind);
+     const isBuildingTarget = item => isLife(item) && !/(?:playground|eco_play)$/.test((desc(item) || {}).id || "");
+     const ruleState = () => typeof api.ruleState === "function" ? api.ruleState() : api.rules && typeof api.rules.evaluate === "function" ? api.rules.evaluate(state(),env()) : {score:0,rate:0,title:"칭호 없음",operations:{},complaints:[],districts:[]};
+     const serviceRadius = source => typeof model.serviceRadius === "function" ? model.serviceRadius(source) : isPower(source) || isWater(source) ? 15 : 10;
+     const withinRange = (a,b) => !a || !b ? null : typeof model.withinServiceRange === "function" ? model.withinServiceRange(a,b) : Math.hypot(a.r + (a.n || 1) / 2 - b.r - (b.n || 1) / 2,a.c + (a.n || 1) / 2 - b.c - (b.n || 1) / 2) <= serviceRadius(a);
+     const image = d => {
+-      if (!d.img) return '<span class="eco-art-symbol" aria-hidden="true">' + esc(d.icon || "🏙️") + '</span>';
++      if (!d.img || global.EcoCityArt?.drawnSites?.has(d.id)) return '<span class="eco-art-symbol" aria-hidden="true">' + esc(d.icon || "🏙️") + '</span>';
+       const src = /[/.]/.test(d.img) ? d.img : "assets/" + d.img + (/^eco_.+_v[23]$/.test(d.img) ? ".png" : /^eco_(water|recycler|share|solarfarm|windfarm|hydrogen|lakepark|bio|purifier|civic|office)$/.test(d.img) ? ".svg" : ".webp");
+       const image = global.ECO_STARTUP_MAP_IMAGES?.[d.img] || src;
+       return '<img src="' + attr(image) + '" alt="" draggable="false" loading="lazy" decoding="async" fetchpriority="low">';
+@@ -129,8 +149,9 @@
+       const costValue = costOf(d);
+       const poor = (!upgrade || !active) && Number(state().money) < costValue;
+       const disabled = upgrade && (!upgradeAllowed(item, id) || poor || (isReuse(id) && active));
+-      const cost = Number.isFinite(costValue) ? '<span class="eco-cost' + (poor ? ' eco-budget-warning' : '') + '">' + (poor ? '예산 부족 · ' : (d.kind === 'path' || d.kind === 'zone' ? '칸당 예산 ' : '예산 ')) + costValue + '</span>' : "";
+-      return '<button type="button" class="eco-card' + (active ? " is-active" : "") + '" data-eco-item="' + attr(id) + '"' + (disabled ? ' disabled aria-disabled="true"' : "") + ' aria-pressed="' + active + '" title="' + attr((d.description || d.label) + (poor ? ' · 예산이 부족해요.' : '')) + '">' + image(d) + '<span class="eco-card-name">' + esc(d.label) + '</span>' + cost + '<span class="eco-card-kind">' + (upgrade ? "건물에 적용" : d.kind === "path" ? "경로 그리기" : d.kind === "zone" ? "보전 범위 지정" : "지도에 배치") + '</span></button>';
++      const cost = Number.isFinite(costValue) ? '<span class="eco-cost' + (poor ? ' eco-budget-warning' : '') + '">' + (poor ? '예산 부족 · ' : (canErase(d) ? '칸당 예산 ' : '예산 ')) + costValue + '</span>' : "";
++      const action = {upgrade:"건물에 적용",path:"경로 그리기",zone:"보전 범위 지정",terrain:"지형 배치"}[d.kind] || "지도에 배치";
++      return '<button type="button" class="eco-card' + (active ? " is-active" : "") + '" data-eco-item="' + attr(id) + '"' + (disabled ? ' disabled aria-disabled="true"' : "") + ' aria-pressed="' + active + '" title="' + attr((d.description || d.label) + (poor ? ' · 예산이 부족해요.' : '')) + '">' + image(d) + '<span class="eco-card-name">' + esc(d.label) + '</span>' + cost + '<span class="eco-card-kind">' + action + '</span></button>';
+     }
+     function renderMenu(force) {
+       const item = selected();
+@@ -142,7 +163,7 @@
+       cats.innerHTML = categories().map(cat => '<button type="button" class="eco-category' + (category === cat.id ? " on" : "") + '" data-eco-category="' + attr(cat.id) + '" aria-pressed="' + (category === cat.id) + '">' + esc(cat.label) + '</button>').join("");
+       const cat = categories().find(value => value.id === category) || categories()[0];
+       tray.innerHTML = cat ? cat.items.filter(id => id !== "eco_reuse" && id !== "eco_savewater").map(toolCard).join("") : "";
+-      if (category === "extras") status.textContent = item ? (isBuildingTarget(item) ? "선택한 건물: " + label(item) + " · 태양광 설치 또는 단열 보강을 고르세요." : "태양광과 단열은 주택·생활·공공·상업 시설의 건물에 적용해요.") : "먼저 지도에서 보완할 건물을 선택하세요.";
++      if (category === "extras") status.textContent = item ? (isBuildingTarget(item) ? "선택한 건물 · " + label(item) + " · 태양광 설치 또는 단열 보강을 고르세요." : "태양광과 단열은 주택·생활·기반·생산 시설의 건물에 적용해요.") : "먼저 지도에서 보완할 건물을 선택하세요.";
+       else if (tool) status.textContent = ((catalog()[tool.id] || {}).label || "시설") + " · " + (erase ? "지울 구간을 지도에서 선택하세요." : ((catalog()[tool.id] || {}).kind === "building" ? "지도를 눌러 위치를 미리 확인하고 설치하세요." : "지도에서 구간을 이어 지정하세요."));
+       else status.textContent = "분류와 항목을 고르거나, 지도에서 시설을 선택하세요.";
+       many(cats, "[data-eco-category]").forEach(button => button.addEventListener("click", () => {
+@@ -190,7 +211,7 @@
+       if (api.toggleRange) html += '<button type="button" data-eco-action="range" aria-pressed="' + !!(state().eco || {}).showRange + '">적용 범위</button>';
+       if (api.openTowns) html += '<button type="button" data-eco-action="towns">동네 바꾸기</button>';
+       if (d && d.id === "eco_park") html += '<label>공원 크기 <select data-eco-size aria-label="설치할 생태공원 크기">' + [2,3,4].map(n => '<option value="' + n + '"' + (parkSize === n ? " selected" : "") + '>' + n + '×' + n + '칸</option>').join("") + '</select></label>';
+-      if (d && (d.kind === "path" || d.kind === "zone")) html += '<button type="button" data-eco-action="erase" aria-pressed="' + erase + '">' + (erase ? "지우기 켜짐" : "구간 지우기") + '</button>';
++      if (d && canErase(d)) html += '<button type="button" data-eco-action="erase" aria-pressed="' + erase + '">' + (erase ? "지우기 켜짐" : "구간 지우기") + '</button>';
+       if (tool) html += '<button type="button" data-eco-action="cancel">선택 도구 취소</button>';
+       controls.innerHTML = html;
+       many(controls, "[data-eco-action]").forEach(button => button.addEventListener("click", () => {
+@@ -243,7 +264,7 @@
+         const requiredLabel = typeof required === "string" ? ((catalog()[required] || {}).label || required) : required && (required.label || required.name) || "필요한 시설";
+         const content = '<strong>' + esc(building ? label(building) : (complaint.region || complaint.district || district.name) + ' · ' + requiredLabel) + '</strong><span>' + esc(complaint.message || complaint.reason) + '</span>';
+         return '<li>' + (building ? '<button type="button" data-eco-complaint="' + attr(complaint.key) + '">' + content + '<span class="eco-complaint-go">지도에서 보기 →</span></button>' : '<div class="eco-missing-complaint">' + content + '<span class="eco-complaint-go">지역에 필요한 시설</span></div>') + '</li>';
+-      }).join("") + '</ul>' : '<p class="eco-help eco-no-complaint">현재 민원이 없어요.</p>') + '</section>').join("") + '<details class="eco-rule-note"' + (expanded ? ' open' : '') + '><summary>행복 지수 규칙</summary><p>생활 시설(단독 주택·아파트)마다 전기·물 연결, 10타일 이내 공원과 운영 중인 자원순환 시설을 확인해요. 조건을 갖추면 +1/분, 없으면 −1/분이에요.</p><p>발전·물 관리 시설의 공급 범위는 15타일, 자원순환 시설은 10타일이에요. 거리는 시설 중심 사이의 직선거리이며 경계 거리를 포함해요. 지역별 공공시설 민원도 함께 확인하세요.</p><p>행복 지수는 0보다 낮아지지 않으며 이 화면을 사용하는 시간만 반영해요. 최고 행복 지수 100: 믿음직한 시장님 · 1,000: 존경받는 시장님 · 10,000: 명예 시장님. 받은 칭호는 유지돼요.</p></details>';
++      }).join("") + '</ul>' : '<p class="eco-help eco-no-complaint">현재 민원이 없어요.</p>') + '</section>').join("") + '<details class="eco-rule-note"' + (expanded ? ' open' : '') + '><summary>행복 지수 규칙</summary><p>주택마다 전기·물 연결, 10타일 이내 공원과 운영 중인 자원순환 시설을 확인해요. 조건마다 있으면 +1/분, 없으면 −1/분이에요.</p><p>시청을 제외한 기반 시설이 주택에서 10타일 이내에 없으면 관련 민원이 생겨요. 거리는 시설 중심 사이의 직선거리예요.</p><p>행복 지수가 −50에 도달하면 게임이 종료돼요. 최고 행복 지수가 100이면 믿음직한 시장님, 1,000이면 존경받는 시장님, 10,000이면 명예로운 시장님, 50,000이면 세종대왕 칭호를 받아요.</p></details>';
+       info.hidden = false;
+       bindPanel(null);
+       many(info,"[data-eco-complaint]").forEach(button => button.addEventListener("click",() => {
+@@ -267,25 +288,23 @@
+     function linkPanel(item, items) {
+       let html = "";
+       const relations = [];
+-      if (isPower(item)) relations.push({type:"power-supply", label:"전기를 공급할 시설 · 15타일 이내", items:items.filter(isSupplyTarget)});
+-      if (isWater(item)) {
+-        relations.push({type:"water-supply", label:"물을 공급할 시설 · 15타일 이내", items:items.filter(isSupplyTarget)});
+-      }
++      utilityTypes.forEach(kind => {
++        const type = kind + "-supply", name = utilityName[kind];
++        const particle = kind === "power" ? "를" : "을";
++        if (sourceFor(item,kind)) relations.push({type, label:name + particle + " 공급할 시설 · 15타일 이내", items:items.filter(target => canSupply(item,target,kind))});
++        if (utilityInputs(item).includes(kind)) relations.push({type, label:name + particle + " 공급받을 곳", items:items.filter(source => canSupply(source,item,kind)), reverse:true});
++      });
+       if (isReclaimedWater(item)) {
+         relations.push({type:"water-source", label:"사용한 물이 나오는 생활 시설", items:items.filter(isBuildingTarget), reverse:true});
+         relations.push({type:"water-reuse", label:"공원 재이용 관계 표시", items:items.filter(isPark), usage:true});
+       }
+-      if (isSupplyTarget(item)) {
+-        relations.push({type:"power-supply", label:"전기를 공급받을 발전 시설", items:items.filter(isPower), reverse:true});
+-        relations.push({type:"water-supply", label:"물을 공급받을 물 관리 시설", items:items.filter(isWater), reverse:true});
+-      }
+       if (isSort(item)) relations.push({type:"resource", label:"재활용품을 보낼 선별장", items:items.filter(isRecycler)});
+       if (isRecycler(item)) relations.push({type:"resource", label:"재활용품을 보내는 분리배출장", items:items.filter(isSort), reverse:true});
+       relations.forEach(relation => {
+-        const utility = /^(power|water)-supply$/.test(relation.type);
++        const utility = isUtilityLink(relation.type);
+         html += '<form class="eco-link-form" data-eco-link="' + relation.type + '" data-reverse="' + !!relation.reverse + '"><label>' + relation.label + '<select name="target" required>' + options(relation.items.filter(value => value.uid !== item.uid), "", "연결할 시설 선택",item,relation.reverse) + '</select></label>' + (relation.usage ? '<label>이용 방법<select name="usage"><option>공원 물주기</option><option>청소</option><option>화장실</option></select></label>' : "") + '<button type="submit">' + (utility ? '공급 경로 연결' : '관계 연결') + '</button></form>';
+       });
+-      if (relations.length) html += '<p class="eco-help">발전·물 관리 시설은 중심에서 15타일, 자원순환 시설은 10타일 이내에서 연결해요. ‘적용 범위’를 켜면 선택한 공급 시설의 범위를 확인할 수 있어요. 전기·물은 공급 경로를 자동으로 찾아요.</p>';
++      if (relations.length) html += '<p class="eco-help">발전·물 관리 시설은 중심에서 15타일, 자원순환 시설은 10타일 이내에서 연결해요. ‘적용 범위’를 켜면 선택한 공급 시설의 범위를 확인할 수 있어요. 전기·물·수소의 공급 경로는 자동으로 찾아요.</p>';
+       if (isReclaimedWater(item)) html += '<p class="eco-help">재이용수는 공원 물주기·청소·화장실 등에 사용해요.</p>';
+       const links = ((state().eco || {}).links || []).filter(link => link.from === item.uid || link.to === item.uid);
+       const utilityStates = model.computeSupplies(state(),env()).links;
+@@ -293,12 +312,12 @@
+       if (links.length) html += '<ul class="eco-links">' + links.map(link => {
+         const from = items.find(value => value.uid === link.from);
+         const to = items.find(value => value.uid === link.to);
+-        const utility = /^(power|water)-supply$/.test(link.type);
++        const utility = isUtilityLink(link.type);
+         const connected = utility && utilityStates.some(value => value.link.id === link.id && value.valid);
+         const far = withinRange(from,to) === false;
+         const relation = relationStates.find(value => value.link.id === link.id);
+         const linkText = far ? '범위 밖 · ' + serviceRadius(from) + '타일 초과' : !from || !to ? '연결 시설 없음' : utility ? connected ? '연결됨' : '끊어짐 · 재연결 필요' : relation && !relation.valid ? '사용할 수 없는 연결' : '연결됨';
+-        const typeLabel = {"power-supply":"전기 공급", "water-supply":"물 공급", "water-source":"사용한 물 처리", "water-reuse":"재이용수", resource:"재활용품"}[link.type] || "시설 관계";
++        const typeLabel = {"power-supply":"전기 공급", "water-supply":"물 공급", "hydrogen-supply":"수소 공급", "water-source":"사용한 물 처리", "water-reuse":"재이용수", resource:"재활용품"}[link.type] || "시설 관계";
+         return '<li><span>' + esc(typeLabel) + ' · ' + esc(from ? label(from) : "시설") + ' → ' + esc(to ? label(to) : "시설") + (link.usage ? ' · ' + esc(link.usage) : "") + ' · ' + esc(linkText) + '</span>' + (utility ? '<button type="button" data-eco-reconnect="' + attr(link.id) + '">재연결</button>' : '') + '<button type="button" data-eco-unlink="' + attr(link.id) + '" aria-label="' + attr((from ? label(from) : "시설") + " 연결 삭제") + '">해제</button></li>';
+       }).join("") + '</ul>';
+       return html ? '<section class="eco-panel-section"><h5>시설 사이의 관계</h5>' + html + '</section>' : "";
+@@ -306,33 +325,38 @@
+     function supplyDisplay(item,rules) {
+       const connected = supply(item);
+       const operation = (rules.operations || {})[item.uid] || (rules.operations || {})[item.key];
++      const inputs = utilityInputs(item);
+       const required = operation ? operation.required : needsUtilities(item);
+-      const operating = operation ? operation.operating : !item.building && (!required || connected.power && connected.water);
+-      const businessRate = ({eco_office:2, eco_shop:1})[(desc(item) || {}).id] || 0;
+-      const waiting = [!connected.power && '전기', !connected.water && '물'].filter(Boolean);
++      const waiting = inputs.filter(kind => !connected[kind]).map(kind => utilityName[kind]);
++      const operating = operation ? operation.operating : !item.building && (!required || waiting.length === 0);
++      const businessRate = typeof model.productionIncome === "function" ? model.productionIncome(item) : ({eco_office:2, eco_shop:1})[itemId(item)] || 0;
+       const earning = !item.building && waiting.length === 0;
+       const reasons = operation && operation.reasons && operation.reasons.length ? operation.reasons : item.building ? ['건설 완료 대기'] : waiting.map(value => value + ' 미연결');
++      const utilities = inputs.map(kind => utilityName[kind]).join('·');
+       return {
+-        required,operating,earning,businessRate,waterAllowed:!!connected.water && !item.building && (!required || operating),
+-        operationText:operating ? '운영 중 · 전기·물 연결됨' : '운영 중단 · ' + reasons.join(' · '),
+-        incomeText:'수입 +' + (earning ? businessRate : 0) + '/초 · ' + (item.building ? '건설 완료 대기' : waiting.length ? waiting.join('·') + ' 연결 대기' : '전기·물 연결됨'),
+-        power:!!connected.power,water:!!connected.water,
+-        powerText:'전기: ' + (connected.power ? '연결됨 · 조명을 사용할 수 있어요.' : '미연결 · 발전 시설에서 공급 경로를 연결하세요.'),
+-        waterText:'물: ' + (connected.water ? required && !operating ? '연결됨 · 시설 운영 후 사용할 수 있어요.' : '연결됨 · 물을 사용할 수 있어요.' : '미연결 · 물 관리 시설에서 공급 경로를 연결하세요.')
++        required,operating,earning,businessRate,inputs,utilities,
++        waterAllowed:!!connected.water && !item.building && (!required || operating),
++        operationText:operating ? '운영 중 · ' + utilities + ' 연결됨' : '운영 중단 · ' + reasons.join(' · '),
++        incomeText:'수입 +' + (earning ? businessRate : 0) + '/초 · ' + (item.building ? '건설 완료 대기' : waiting.length ? waiting.join('·') + ' 연결 대기' : utilities + ' 연결됨'),
++        rows:inputs.map(kind => {
++          const provider = kind === 'hydrogen' ? '수소 발전소' : kind === 'water' ? '물 관리 시설' : itemId(item) === 'eco_evcharge' ? '태양광·풍력 발전소' : '발전 시설';
++          return [kind + '-status',utilityName[kind] + (connected[kind] ? ' 연결됨' : ' 미연결 · ' + provider + '에서 공급해 주세요.'),!!connected[kind]];
++        })
+       };
+     }
+     function supplyPanel(item) {
+-      if (isPower(item) || isWater(item)) return '<section class="eco-panel-section"><h5>공급 시설 운영</h5><p class="eco-help">' + (item.building ? '건설 완료 후 공급해요.' : '전기·물을 만드는 공급 시설은 별도의 전기·물 입력 없이 운영해요.') + '</p></section>';
++      if (isPower(item) || isWater(item)) return '<section class="eco-panel-section"><h5>공급 시설 운영</h5><p class="eco-help">' + (item.building ? '건설 완료 후 공급해요.' : itemId(item) === 'eco_rain' ? '저장한 빗물을 15타일 이내 시설에 공급해요.' : itemId(item) === 'eco_hydrogen' ? '수소를 수소차 충전소에, 전기를 필요한 시설에 공급해요.' : '공급 시설이 운영 중이에요.') + '</p></section>';
+       if (!isSupplyTarget(item)) return "";
+       const data = supplyDisplay(item,ruleState());
+       const result = (name,text,ok) => '<p data-eco-' + name + ' class="eco-result ' + (ok ? 'is-ok' : 'is-warning') + '">' + esc(text) + '</p>';
+-      return '<section class="eco-panel-section eco-supply-status" data-eco-supply-uid="' + attr(item.uid) + '"><h5>전기·물 연결과 운영 상태</h5>' + (data.required ? result('operation',data.operationText,data.operating) : '') + (data.businessRate ? result('business-income',data.incomeText,data.earning) : '') + result('power-status',data.powerText,data.power) + result('water-status',data.waterText,data.water) + '<button type="button" data-eco-water-use' + (data.waterAllowed ? '' : ' disabled aria-disabled="true"') + '>물 사용</button>' + (data.required ? '<p class="eco-help">이 시설은 전기와 물이 모두 연결되어야 운영해요.</p>' : '') + '<p class="eco-help">물 관리 시설의 재이용수는 청소·화장실·물주기 등에 사용해요.</p></section>';
++      const waterButton = data.inputs.includes('water') ? '<button type="button" data-eco-water-use' + (data.waterAllowed ? '' : ' disabled aria-disabled="true"') + '>물 사용</button>' : '';
++      return '<section class="eco-panel-section eco-supply-status" data-eco-supply-uid="' + attr(item.uid) + '"><h5>공급과 운영 상태</h5>' + (data.required ? result('operation',data.operationText,data.operating) : '') + (data.businessRate ? result('business-income',data.incomeText,data.earning) : '') + data.rows.map(row => result(...row)).join('') + waterButton + '</section>';
+     }
+     function updateSupplyPanel(item,rules) {
+       const section = one(info,".eco-supply-status");
+       if (!item || !isSupplyTarget(item) || !section || section.dataset.ecoSupplyUid !== item.uid) return;
+       const data = supplyDisplay(item,rules);
+-      [["operation",data.operationText,data.operating],["business-income",data.incomeText,data.earning],["power-status",data.powerText,data.power],["water-status",data.waterText,data.water]].forEach(([name,text,ok]) => {
++      [["operation",data.operationText,data.operating],["business-income",data.incomeText,data.earning],...data.rows].forEach(([name,text,ok]) => {
+         const node = one(info,"[data-eco-" + name + "]");
+         if (!node) return;
+         if (node.textContent !== text) node.textContent = text;
+@@ -346,9 +370,14 @@
+       const items = list();
+       const meta = item.meta || {};
+       const draft = drafts.get(item.uid || item.key) || {};
+-      let html = '<div class="eco-panel-head"><h4>' + esc(label(item)) + '</h4><button type="button" data-eco-close aria-label="정보 창 닫기">×</button></div><p class="eco-help">' + esc(d ? d.label : item.label) + ' · ' + esc(item.n || 1) + '×' + esc(item.n || 1) + '칸' + (item.existing ? ' · 기존 건물' : '') + '</p><form data-eco-info><label>시설 이름<input name="name" maxlength="40" value="' + attr(draft.name ?? item.name ?? meta.name ?? item.label) + '"></label><label>배치·개선 이유<textarea name="reason" rows="3" maxlength="700" placeholder="이곳에 배치한 까닭은…">' + esc(draft.reason ?? item.reason ?? meta.reason ?? "") + '</textarea></label><button type="submit" class="eco-primary">이름·이유 저장</button></form>';
++      let html = '<div class="eco-panel-head"><h4>' + esc(label(item)) + '</h4><button type="button" data-eco-close aria-label="정보 창 닫기">×</button></div><p class="eco-help">' + esc(item.label || d?.label) + ' · ' + esc(item.n || 1) + '×' + esc(item.n || 1) + '칸' + (item.existing ? ' · 기존 건물' : '') + '</p><form data-eco-info><label>시설 이름<input name="name" maxlength="40" placeholder="' + attr(item.connectionName || item.label) + '" value="' + attr(draft.name ?? meta.name ?? "") + '"></label><label>배치·개선 이유<textarea name="reason" rows="3" maxlength="700" placeholder="이곳에 배치한 까닭은…">' + esc(draft.reason ?? item.reason ?? meta.reason ?? "") + '</textarea></label><button type="submit" class="eco-primary">이름·이유 저장</button></form>';
+       if (isBuildingTarget(item)) {
+         html += '<section class="eco-panel-section"><h5>건물 보완</h5><div class="eco-upgrades">' + upgradeIds().filter(id => !isReuse(id)).map(id => '<button type="button" data-eco-upgrade="' + attr(id) + '" aria-pressed="' + hasUpgrade(item,id) + '"' + (!hasUpgrade(item,id) && Number(state().money) < catalog()[id].cost ? ' disabled title="예산이 부족해요"' : '') + '>' + esc(catalog()[id].icon || "") + ' ' + esc(catalog()[id].label) + (hasUpgrade(item,id) ? ' ✓ · 해제' : ' · 예산 ' + catalog()[id].cost) + '</button>').join("") + '</div>';
++        if (itemId(item) === 'eco_home') {
++          html += item.passive
++            ? '<p class="eco-result is-ok eco-passive-house"><strong>패시브 하우스</strong> · 태양광과 단열 보강 적용</p>'
++            : '<p class="eco-help">태양광 설치와 단열 보강을 모두 적용하면 패시브 하우스로 바뀌어요.</p>';
++        }
+         html += '</section>';
+       }
+       if (d && d.id === "eco_park") html += '<form class="eco-panel-section" data-eco-resize><label>생태공원 크기<select name="size">' + [2,3,4].map(n => '<option value="' + n + '"' + (+item.n === n ? ' selected' : '') + '>' + n + '×' + n + '칸</option>').join("") + '</select></label><button type="submit">크기 바꾸기</button></form>';
+@@ -386,7 +415,7 @@
+       if (resizeForm) resizeForm.addEventListener("submit", event => { event.preventDefault(); commit(s => model.resizePark(s,item.key,+resizeForm.elements.size.value,env()), "생태공원 크기 변경"); });
+       const activityForm = one(info, "[data-eco-activities]");
+       if (activityForm) activityForm.addEventListener("submit", event => { event.preventDefault(); const activities = many(activityForm,'input:checked').map(input => input.value); commit(s => model.setInfo(s,item.key,{activities}), "나눔 센터 활동 저장"); });
+-      many(info, "[data-eco-link]").forEach(linkForm => linkForm.addEventListener("submit", event => { event.preventDefault(); const target = linkForm.elements.target.value; const reverse = linkForm.dataset.reverse === "true"; const usage = linkForm.elements.usage ? linkForm.elements.usage.value : undefined; const type = linkForm.dataset.ecoLink; const from = reverse ? target : item.uid; const to = reverse ? item.uid : target; const utility = /^(power|water)-supply$/.test(type); commit(s => utility ? model.connectSupply(s,from,to,type,env()) : model.addLink(s,from,to,type,usage), utility ? "공급 경로 연결" : "시설 관계 연결"); }));
++      many(info, "[data-eco-link]").forEach(linkForm => linkForm.addEventListener("submit", event => { event.preventDefault(); const target = linkForm.elements.target.value; const reverse = linkForm.dataset.reverse === "true"; const usage = linkForm.elements.usage ? linkForm.elements.usage.value : undefined; const type = linkForm.dataset.ecoLink; const from = reverse ? target : item.uid; const to = reverse ? item.uid : target; const utility = isUtilityLink(type); commit(s => utility ? model.connectSupply(s,from,to,type,env()) : model.addLink(s,from,to,type,usage), utility ? "공급 경로 연결" : "시설 관계 연결"); }));
+       many(info, "[data-eco-reconnect]").forEach(button => button.addEventListener("click", () => { const link = ((state().eco || {}).links || []).find(value => value.id === button.dataset.ecoReconnect); if (link) commit(s => model.connectSupply(s,link.from,link.to,link.type,env()),"공급 경로 재연결"); }));
+       const waterUse = one(info,"[data-eco-water-use]");
+       if (waterUse) waterUse.addEventListener("click", () => commit(s => model.useWater(s,item.key,env()),"물 사용"));
+@@ -409,6 +438,99 @@
+       info.hidden = false;
+       bindPanel(routeOpen || conservationOpen ? null : item);
+     }
++    function addDialog(kind) {
++      const dialog = document.createElement("dialog");
++      dialog.className = "eco-feature-dialog eco-" + kind + "-dialog";
++      dialog.setAttribute("aria-labelledby","eco-" + kind + "-heading");
++      document.body.appendChild(dialog);
++      return dialog;
++    }
++    function renderTutorial() {
++      const [title,body] = tutorial[tutorialStep];
++      const last = tutorialStep === tutorial.length - 1;
++      tutorialDialog.innerHTML = '<header><div><p class="eco-dialog-kicker">도시 설계 튜토리얼 · ' + (tutorialStep + 1) + '/' + tutorial.length + '</p><h2 id="eco-tutorial-heading" tabindex="-1">' + esc(title) + '</h2></div></header><p>' + esc(body) + '</p><div class="eco-dialog-actions"><button type="button" data-eco-tutorial-skip>건너뛰기</button><button type="button" data-eco-tutorial-prev' + (tutorialStep === 0 ? ' disabled' : '') + '>이전</button><button type="button" class="eco-primary" data-eco-tutorial-next>' + (last ? '마치기' : '다음') + '</button></div>';
++      one(tutorialDialog,"[data-eco-tutorial-skip]").onclick = () => tutorialDialog.close();
++      one(tutorialDialog,"[data-eco-tutorial-prev]").onclick = () => { tutorialStep--; renderTutorial(); };
++      one(tutorialDialog,"[data-eco-tutorial-next]").onclick = () => { if (last) tutorialDialog.close(); else { tutorialStep++; renderTutorial(); } };
++      if (tutorialDialog.open) one(tutorialDialog,"h2").focus();
++    }
++    function openTutorial() {
++      if (tutorialDialog?.open || endDialog?.open) return;
++      tutorialDialog = tutorialDialog || addDialog("tutorial");
++      tutorialStep = 0;
++      renderTutorial();
++      tutorialDialog.showModal();
++      one(tutorialDialog,"h2").focus();
++    }
++    function clearSharePreview() {
++      if (shareObjectUrl) global.URL.revokeObjectURL(shareObjectUrl);
++      shareObjectUrl = "";
++    }
++    async function openShare() {
++      if (!api.captureCity || shareDialog?.open || endDialog?.open) return;
++      if (!shareDialog) {
++        shareDialog = addDialog("share");
++        shareDialog.addEventListener("close", () => {
++          if (shareDialog.open) return;
++          shareSequence++;
++          clearSharePreview();
++        });
++      }
++      clearSharePreview();
++      const sequence = ++shareSequence;
++      shareDialog.innerHTML = '<header><h2 id="eco-share-heading">도시 자랑하기</h2><button type="button" data-eco-share-close aria-label="공유 창 닫기">×</button></header><p data-eco-share-status role="status">지도 이미지를 만드는 중이에요.</p><img data-eco-share-preview hidden alt="현재 도시 지도 캡처"><div class="eco-dialog-actions"><a data-eco-share-download hidden download="도시-설계.png">PNG 저장</a><button type="button" class="eco-primary" data-eco-share-native hidden>이미지 공유</button></div>';
++      one(shareDialog,"[data-eco-share-close]").onclick = () => shareDialog.close();
++      shareDialog.showModal();
++      const message = one(shareDialog,"[data-eco-share-status]");
++      try {
++        const blob = await api.captureCity();
++        if (sequence !== shareSequence || !shareDialog.open) return;
++        if (!blob || !blob.size) throw new Error("Empty capture");
++        shareObjectUrl = global.URL.createObjectURL(blob);
++        const preview = one(shareDialog,"[data-eco-share-preview]");
++        const download = one(shareDialog,"[data-eco-share-download]");
++        preview.src = download.href = shareObjectUrl;
++        preview.hidden = download.hidden = false;
++        message.textContent = "PNG로 저장해 제출할 곳에 첨부할 수 있어요.";
++        const navigator = global.navigator;
++        if (typeof navigator?.share !== "function" || typeof navigator.canShare !== "function" || typeof global.File !== "function") return;
++        const payload = {title:"우리 도시 설계",files:[new global.File([blob],"도시-설계.png",{type:"image/png"})]};
++        if (!navigator.canShare(payload)) return;
++        const share = one(shareDialog,"[data-eco-share-native]");
++        share.hidden = false;
++        message.textContent = "이미지를 공유할 곳을 고르거나 PNG로 저장하세요.";
++        share.onclick = async () => {
++          try { await navigator.share(payload); }
++          catch (error) {
++            if (error?.name !== "AbortError") message.textContent = "공유할 수 없어요. PNG를 저장해 첨부해 주세요.";
++          }
++        };
++      } catch (_) {
++        if (sequence === shareSequence && shareDialog.open) message.textContent = "이미지를 만들지 못했어요. 지도가 표시된 뒤 다시 열어 주세요.";
++      }
++    }
++    function syncGameOver(rules) {
++      if (!rules.gameOver) {
++        gameOverTown = null;
++        if (endDialog?.open) endDialog.close();
++        return;
++      }
++      if (api.isTownOpen && !api.isTownOpen()) return;
++      if (gameOverTown === state()) return;
++      gameOverTown = state();
++      if (tutorialDialog?.open) tutorialDialog.close();
++      if (shareDialog?.open) shareDialog.close();
++      if (!endDialog) {
++        endDialog = addDialog("game-over");
++        endDialog.setAttribute("role","alertdialog");
++        endDialog.setAttribute("aria-describedby","eco-game-over-message");
++        endDialog.innerHTML = '<header><h2 id="eco-game-over-heading">게임 종료</h2></header><p id="eco-game-over-message">시민들이 화가 났습니다. 시민들이 시장님을 도시에서 내보냈습니다. 당신은 시장직에서 퇴출되었습니다.</p><div class="eco-dialog-actions"><button type="button" data-eco-game-over-review>지도 보기</button>' + (api.openTowns ? '<button type="button" class="eco-primary" data-eco-game-over-towns>동네 선택</button>' : '') + '</div>';
++        one(endDialog,"[data-eco-game-over-review]").onclick = () => endDialog.close();
++        const towns = one(endDialog,"[data-eco-game-over-towns]");
++        if (towns) towns.onclick = () => { endDialog.close(); api.openTowns(); };
++      }
++      if (!endDialog.open) endDialog.showModal();
++    }
+     function renderStats(rules) {
+       const stats = document.getElementById("stats");
+       if (!stats) return;
+@@ -424,12 +546,13 @@
+       const rotation = ((Math.floor(Number(eco.viewRotation) || 0) % 4) + 4) % 4;
+       const season = ["봄","여름","가을","겨울"][((Math.floor(Number(eco.seasonIndex) || 0) % 4) + 4) % 4];
+       const populationText = population ? '<span class="chip eco-population" title="단독 주택 ' + esc(population.homes) + '곳 · 아파트 ' + esc(population.apartments) + '곳 · 수용 인원 ' + esc(population.capacity) + '명 · 입주율 ' + esc(Math.round(Number(population.occupancy || 0) * 100)) + '%">인구 <b>' + esc(population.total) + '</b>명</span>' : '';
+-      const text = '<span class="chip">예산 <b>' + esc(Number.isFinite(s.money) ? Math.floor(s.money) : '—') + '</b></span>' + populationText + (Number.isFinite(income) ? '<span class="chip eco-income" title="전기와 물의 공급 경로가 모두 연결된 상점과 회사에서 매초 들어오는 수입">수입 <b>' + esc(income) + '</b>/초</span>' : '') + '<span class="chip">남은 부지 <b>' + esc(remaining == null ? '—' : remaining) + '</b>칸</span><span class="chip eco-happiness" title="주민 민원과 생활 여건에 따라 달라져요.">행복 지수 <b data-eco-happiness-score>' + esc(score) + '</b><span class="eco-happiness-rate' + (rate < 0 ? ' is-negative' : '') + '" data-eco-happiness-rate>' + (rate >= 0 ? '+' : '−') + esc(Math.abs(rate)) + '/분</span></span><span class="chip eco-mayor-title" title="최고 행복 지수에 따라 받은 칭호는 계속 유지돼요." data-eco-mayor-title>' + esc(rules.title || '칭호 없음') + '</span><span class="chip eco-season">계절 <b>' + season + '</b></span><span class="chip eco-view-angle" title="시점 회전으로 지도를 다른 방향에서 볼 수 있어요.">시점 <b>' + rotation * 90 + '°</b></span>';
++      const text = '<span class="chip">예산 <b>' + esc(Number.isFinite(s.money) ? Math.floor(s.money) : '—') + '</b></span>' + populationText + (Number.isFinite(income) ? '<span class="chip eco-income" title="전기와 물을 공급받는 생산 시설의 초당 수입">수입 <b>' + esc(income) + '</b>/초</span>' : '') + '<span class="chip">남은 부지 <b>' + esc(remaining == null ? '—' : remaining) + '</b>칸</span><span class="chip eco-happiness" title="주민 민원과 생활 여건에 따라 달라져요.">행복 지수 <b data-eco-happiness-score>' + esc(score) + '</b><span class="eco-happiness-rate' + (rate < 0 ? ' is-negative' : '') + '" data-eco-happiness-rate>' + (rate >= 0 ? '+' : '−') + esc(Math.abs(rate)) + '/분</span></span><span class="chip eco-mayor-title" title="최고 행복 지수에 따라 받은 칭호는 계속 유지돼요." data-eco-mayor-title>' + esc(rules.title || '칭호 없음') + '</span><span class="chip eco-season">계절 <b>' + season + '</b></span><span class="chip eco-view-angle" title="시점 회전으로 지도를 다른 방향에서 볼 수 있어요.">시점 <b>' + rotation * 90 + '°</b></span>';
+       if (stats.innerHTML !== text) stats.innerHTML = text;
+     }
+     function updateAccounts() {
+       if (!state()) return;
+       const rules = ruleState();
++      syncGameOver(rules);
+       renderStats(rules);
+       updateComplaintBadge(rules);
+       if (complaintsOpen) renderComplaints(rules);
+@@ -449,7 +572,7 @@
+         const cost = one(button, ".eco-cost");
+         if (cost) {
+           cost.classList.toggle("eco-budget-warning", poor);
+-          cost.textContent = (poor ? "예산 부족 · " : (d.kind === "path" || d.kind === "zone" ? "칸당 예산 " : "예산 ")) + costValue;
++          cost.textContent = (poor ? "예산 부족 · " : (canErase(d) ? "칸당 예산 " : "예산 ")) + costValue;
+         }
+       });
+       many(info, "[data-eco-upgrade]").forEach(button => {
+@@ -465,8 +588,10 @@
+       renderMenu(!!force);
+       renderControls(!!force);
+       renderPanel(!!force);
+-      renderStats();
+-      updateComplaintBadge(ruleState());
++      const rules = ruleState();
++      renderStats(rules);
++      updateComplaintBadge(rules);
++      syncGameOver(rules);
+     }
+     function openRenovation() {
+       routeOpen = false; complaintsOpen = false; panelSig = ''; renderPanel(true);
+@@ -475,7 +600,7 @@
+     }
+     info.addEventListener("keydown", event => { if (event.key === "Escape") { routeOpen = false; complaintsOpen = false; if ((api.tool() || {}).id === "eco_conserve") api.setTool(null); api.select(null); info.hidden = true; panelSig = ""; renderControls(); } });
+     render(true);
+-    return {render,openRenovation,updateAccounts};
++    return {render,openRenovation,updateAccounts,openTutorial,openShare,isTutorialOpen:() => !!tutorialDialog?.open};
+   }
+   global.EcoCityUI = {mount};
+ })(window);
+diff --git a/eco-world.js b/eco-world.js
+index ad6547a..3b4aced 100644
+--- a/eco-world.js
++++ b/eco-world.js
+@@ -6,7 +6,7 @@
+   if (root) root.EcoCityWorld = api;
+ }(typeof window !== 'undefined' ? window : typeof globalThis !== 'undefined' ? globalThis : this, function () {
+   'use strict';
+-  var N = 64, TW = 128, TH = 64, VERSION = 1;
++  var N = 64, TW = 128, TH = 64, VERSION = 1, TREE_DENSITY = .25;
+   function rotation(v) { return ((Math.round(Number(v) || 0) % 4) + 4) % 4; }
+   function turn(r, c, v) {
+     switch (rotation(v)) {
+@@ -35,17 +35,51 @@
+   function key(r, c) { return r + ',' + c; }
+   function inside(r, c) { return r >= 0 && c >= 0 && r < N && c < N; }
+   function parse(k) { if (!/^\d+,\d+$/.test(k)) return null; var p = k.split(',').map(Number); return inside(p[0], p[1]) ? p : null; }
++  function terrainAt(S, r, c, original) {
++    var paths = S && S.eco && S.eco.paths || {}, k = key(r, c);
++    if (paths.river && paths.river[k]) return 'w';
++    if (paths.mountain && paths.mountain[k]) return 'm';
++    return original;
++  }
++  function paintedMountains(S) {
++    var mountains = S && S.eco && S.eco.paths && S.eco.paths.mountain || {};
++    return Object.keys(mountains).filter(function (k) { return mountains[k] && parse(k); }).map(function (k) {
++      var p = parse(k), r = p[0], c = p[1];
++      return { img: 'mt_hill', r: r, c: c, n: 1, h: 2, name: '산', flip: hash(r, c, 41) > .55 ? 1 : 0 };
++    });
++  }
++  function thinTrees(world) {
++    if (world.decorDensity === TREE_DENSITY) return world;
++    var trees = world.decor.map(function (d, i) { return { d: d, i: i }; }).filter(function (item) {
++      return item.d && /^(tree[123]|pine[12])$/.test(item.d.img);
++    });
++    var keep = Math.floor(trees.length * TREE_DENSITY);
++    trees.sort(function (a, b) {
++      return hash(a.d.r, a.d.c, 111 + a.i) - hash(b.d.r, b.d.c, 111 + b.i) || a.i - b.i;
++    });
++    var removed = new Set(trees.slice(keep).map(function (item) { return item.i; }));
++    world.decor = world.decor.filter(function (_, i) { return !removed.has(i); });
++    world.decorDensity = TREE_DENSITY;
++    return world;
++  }
+   function occupied(S) {
+-    var buildings = new Set(), roads = new Set(), all = new Set();
++    var buildings = new Set(), roads = new Set(), tram = new Set(), all = new Set();
+     Object.keys(S.b || {}).forEach(function (k) {
+       var p = parse(k), b = S.b[k]; if (!p || !b) return;
+       var n = Math.max(1, Math.min(N, Math.floor(Number(b.n) || (b.type === 'hall' ? 2 : 1))));
+       for (var dr = 0; dr < n; dr++) for (var dc = 0; dc < n; dc++) if (inside(p[0] + dr, p[1] + dc)) { var at = key(p[0] + dr, p[1] + dc); buildings.add(at); all.add(at); }
+     });
+     Object.keys(S.roads || {}).forEach(function (k) { if (S.roads[k] && parse(k)) { roads.add(k); all.add(k); } });
+-    ['walk', 'bike', 'bus'].forEach(function (kind) { var map = S.eco && S.eco.paths && S.eco.paths[kind] || {}; Object.keys(map).forEach(function (k) { if (map[k] && parse(k)) all.add(k); }); });
++    ['walk', 'bike', 'bus', 'tram'].forEach(function (kind) {
++      var map = S.eco && S.eco.paths && S.eco.paths[kind] || {};
++      Object.keys(map).forEach(function (k) {
++        if (!map[k] || !parse(k)) return;
++        all.add(k);
++        if (kind === 'tram') tram.add(k);
++      });
++    });
+     Object.keys(S.tov || {}).forEach(function (k) { if (S.tov[k] && parse(k)) all.add(k); });
+-    return { buildings: buildings, roads: roads, all: all };
++    return { buildings: buildings, roads: roads, tram: tram, all: all };
+   }
+   function reserved(r, c) { return r >= 30 && r <= 34 && c >= 30 && c <= 34; }
+   function defaultRoad(r, c) { return r === 33 && c >= 22 && c <= 42 || c === 33 && r >= 21 && r <= 43; }
+@@ -97,7 +131,11 @@
+         if (defaultRoad(r, c)) { t = 'p'; h = 0; }
+         if (reserved(r, c) && t !== 'p') { t = 'g'; h = 0; }
+         // Custom roads stay solely in S.roads so a later erase can remove them.
+-        if (protectedCells.all.has(key(r, c))) { t = protectedCells.roads.has(key(r, c)) && defaultRoad(r, c) ? 'p' : 'g'; h = 0; }
++        var at = key(r, c);
++        if (protectedCells.all.has(at)) {
++          t = (protectedCells.roads.has(at) || protectedCells.tram.has(at)) && defaultRoad(r, c) ? 'p' : 'g';
++          h = 0;
++        }
+         tiles[r][c] = t; heights[r][c] = Math.max(0, Math.min(4, Math.round(h)));
+       }
+     }
+@@ -133,10 +171,15 @@
+     options = options || {};
+     var S = options.state; if (!S || typeof S !== 'object') return null;
+     S.eco = S.eco || {};
+-    var world = usable(S.eco.world) ? S.eco.world : generate(S), mask = occupied(S);
++    var world = thinTrees(usable(S.eco.world) ? S.eco.world : generate(S)), mask = occupied(S);
+     S.eco.world = world;
+     var tiles = world.tiles.map(function (row) { return row.split(''); }), heights = world.heights.map(function (row) { return row.slice(); });
+-    mask.all.forEach(function (k) { var p = parse(k); if (p) { tiles[p[0]][p[1]] = mask.roads.has(k) && defaultRoad(p[0], p[1]) ? 'p' : 'g'; heights[p[0]][p[1]] = 0; } });
++    mask.all.forEach(function (k) {
++      var p = parse(k);
++      var trackOnBaseRoad = mask.tram.has(k) && !mask.buildings.has(k) && tiles[p[0]][p[1]] === 'p';
++      tiles[p[0]][p[1]] = trackOnBaseRoad || mask.roads.has(k) && defaultRoad(p[0], p[1]) ? 'p' : 'g';
++      heights[p[0]][p[1]] = 0;
++    });
+     var decor = world.decor.filter(function (d) { return !mask.all.has(key(d.r, d.c)); });
+     var big = world.bigDecor.filter(function (d) { for (var i = 0; i < d.n; i++) for (var j = 0; j < d.n; j++) if (mask.all.has(key(d.r + i, d.c + j))) return false; return true; });
+     function replace(target, source) { if (!Array.isArray(target)) return; target.length = 0; source.forEach(function (v) { target.push(v); }); }
+@@ -166,5 +209,6 @@
+     }
+     ctx.restore();
+   }
+-  return { version: VERSION, size: N, tileWidth: TW, tileHeight: TH, project: project, unproject: unproject, rotateBox: rotateBox, apply: apply, drawSeason: drawSeason };
++  return { version: VERSION, size: N, tileWidth: TW, tileHeight: TH, project: project, unproject: unproject, rotateBox: rotateBox,
++    terrainAt: terrainAt, paintedMountains: paintedMountains, apply: apply, drawSeason: drawSeason };
+ }));
+diff --git a/index.html b/index.html
+index bb50753..e26a247 100644
+--- a/index.html
++++ b/index.html
+@@ -333,14 +333,14 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+   .toolhint{bottom:6px}
+ }
+ @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+-</style><style id="eco-student-surface">html body #g4misbox,html body .hud #bdg,html body .hud #lv,html body .hud .xpbar{display:none!important}</style>
+-<link rel="stylesheet" href="eco-project.css?v=20261211-2">
++</style><style id="eco-student-surface">html body #g4misbox,html body .hud #bdg,html body .hud #lv,html body .hud .xpbar{display:none!important}@media(max-width:1000px){html body .app>.hud{flex-wrap:wrap!important}html body .hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}html body .app>.hud .brand{font-size:16px}}</style>
++<link rel="stylesheet" href="eco-project.css?v=city-expansion-1">
+ 
+ <div class="app">
+   <header class="hud">
+     <div class="brand">지속 가능한 도시 설계 프로젝트</div>
+     <div class="stats" id="stats"></div>
+-    <div class="level"><button id="boastbtn" class="acctbtn" aria-label="도시 자랑하기">📸 자랑</button><button id="sndbtn" class="acctbtn snd" aria-label="소리">🔇</button><button id="acctbtn" class="acctbtn" hidden></button><img id="bdg" class="bdg" alt="" title="새내기 시장님"><b id="lv">Lv 1</b><div class="xpbar" title="경험치"><i id="xp"></i></div></div>
++    <div class="level"><button id="boastbtn" class="acctbtn" aria-label="도시 캡처 공유">📸 공유</button><button id="sndbtn" class="acctbtn snd" aria-label="소리">🔇</button><button id="acctbtn" class="acctbtn" hidden></button><img id="bdg" class="bdg" alt="" title="새내기 시장님"><b id="lv">Lv 1</b><div class="xpbar" title="경험치"><i id="xp"></i></div></div>
+   </header>
+   <div class="stage" id="stage">
+     <canvas id="cv" aria-label="도시 지도. 건물을 고른 뒤 칸을 눌러 지어요."></canvas>
+@@ -374,7 +374,7 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+     <div class="traywrap"><div class="tcats" id="tcats"></div><div class="tray" id="tray"></div></div><div class="coach" id="coach" hidden><span></span><i></i></div>
+     <div class="side">
+       <button id="evbtn"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2" fill="#fff4d6" stroke="#b8902a"/><path d="M3 9h18" stroke="#b8902a"/><path d="M8 3v4M16 3v4" stroke="#8a6a35" stroke-width="2" stroke-linecap="round"/><path d="M12 11.5l1.2 2.4 2.6.4-1.9 1.8.5 2.6-2.4-1.3-2.4 1.3.5-2.6-1.9-1.8 2.6-.4z" fill="#e9a92c"/></svg><span id="evlbl">이달의 행사</span><i class="evdot" id="evdot" hidden></i></button>
+-      <button id="bookbtn"><svg viewBox="0 0 24 24"><path d="M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z" fill="#e9d7a8" stroke="#8a6a35"/><path d="M20 4h-4a3 3 0 0 0-2 1v15a2 2 0 0 1 2-2h4z" fill="#f4e7c4" stroke="#8a6a35"/></svg><span id="bookcount">도시 수첩</span></button>
++      <button id="bookbtn" aria-label="도시 설계 튜토리얼"><svg viewBox="0 0 24 24"><path d="M4 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z" fill="#e9d7a8" stroke="#8a6a35"/><path d="M20 4h-4a3 3 0 0 0-2 1v15a2 2 0 0 1 2-2h4z" fill="#f4e7c4" stroke="#8a6a35"/></svg><span id="bookcount">튜토리얼</span></button>
+       <button id="nextbtn" class="next"><svg viewBox="0 0 24 24"><path d="M12 21V11" stroke="#fff" stroke-width="2"/><path d="M12 12C12 7 8 5 4 5c0 5 3 7 8 7z" fill="#bfe6c9"/><path d="M12 10c0-4 3-6 8-6 0 4-3 6-8 6z" fill="#e3f6e8"/></svg><span id="nextlbl">다음 달</span></button>
+     </div>
+   </footer>
+@@ -383,15 +383,15 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ <div class="veil" id="veil" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+ 
+ <script src="startup-map-b2b7225d1624.js"></script>
+-<script src="eco-model.js?v=20261211-2"></script>
+-<script src="eco-world.js?v=20261211-2"></script>
++<script src="eco-model.js?v=city-expansion-1"></script>
++<script src="eco-world.js?v=city-expansion-1"></script>
+ <script src="eco-runtime.js?v=20261211-2"></script>
+-<script src="eco-towns.js?v=20261211-2"></script>
+-<script src="eco-art.js?v=20261215-1"></script>
+-<script src="eco-rules.js?v=20261211-2"></script>
+-<script src="eco-ui.js?v=20261215-1"></script>
+-<script src="eco-traffic.js?v=20261211-2"></script>
+-<script src="eco-adapter.js?v=20261211-3"></script>
++<script src="eco-towns.js?v=city-expansion-1"></script>
++<script src="eco-art.js?v=city-expansion-1"></script>
++<script src="eco-rules.js?v=city-expansion-1"></script>
++<script src="eco-ui.js?v=city-expansion-1"></script>
++<script src="eco-traffic.js?v=city-expansion-1"></script>
++<script src="eco-adapter.js?v=city-expansion-1"></script>
+ <script src="eco-music.js?v=20261211-2"></script>
+ <script src="firebase-config.js?v=20261211-2"></script>
+ <script>
+@@ -889,9 +889,40 @@ function drawEcoPark(x){
+ }
+ function tileImg(t){return t==="w"?"t_water":t==="p"?"t_dirt":t==="s"?"t_sand":"t_grass"}
+ 
++const districtColors = [[18,32,'#9fc778'],[32,18,'#4c8b4b'],[32,46,'#c8e3a5'],[46,32,'#245e3d']];
++function districtTint(sx, sy, a, b, boundary, colors) {
++  const quadrant = (x,y) => (y >= boundary.y ? 2 : 0) + (x >= boundary.x ? 1 : 0);
++  const minX=sx-a, maxX=sx+a, minY=sy-b, maxY=sy+b;
++  const crossesX=minX<boundary.x&&maxX>boundary.x, crossesY=minY<boundary.y&&maxY>boundary.y;
++  diamondPath(sx,sy,a,b);
++  if (!crossesX&&!crossesY) {
++    ctx.fillStyle=colors[quadrant(sx,sy)];
++    ctx.globalAlpha=.48;
++    ctx.fill();
++    ctx.globalAlpha=1;
++    return;
++  }
++  ctx.save();
++  ctx.clip();
++  ctx.globalAlpha=.48;
++  const xs=crossesX?[minX,boundary.x,maxX]:[minX,maxX];
++  const ys=crossesY?[minY,boundary.y,maxY]:[minY,maxY];
++  for(let i=1;i<xs.length;i++)for(let j=1;j<ys.length;j++){
++    ctx.fillStyle=colors[quadrant((xs[i-1]+xs[i])/2,(ys[j-1]+ys[j])/2)];
++    ctx.fillRect(xs[i-1],ys[j-1],xs[i]-xs[i-1],ys[j]-ys[j-1]);
++  }
++  ctx.restore();
++}
++
+ function draw(){const RS=(typeof rangeShow==="function")?rangeShow():null;TAGHITS=[];TAGQ=[];TAGDEFER=true;
+   ctx.setTransform(DPR,0,0,DPR,0,0);ctx.fillStyle="#cfe4ea";ctx.fillRect(0,0,W,H);
+   const z=view.z,a=TW/2*z,b=TH/2*z;
++  const districtCenter=wpos(32,32), boundary=toScreen(districtCenter.x,districtCenter.y);
++  const colors=[];
++  for(const [r,c,color] of districtColors){
++    const p=wpos(r,c);
++    colors[(p.y>=districtCenter.y?2:0)+(p.x>=districtCenter.x?1:0)]=color;
++  }
+   // visible range
+   const objs=[];
+   for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+@@ -906,8 +937,7 @@ function draw(){const RS=(typeof rangeShow==="function")?rangeShow():null;TAGHIT
+       ctx.fill();
+     }if(tt==="p"){if(G4)g4Road(r,c);else drawWalk(r,c)}else if(S.tov)stumpDraw(r,c,sx,sy,a,b);
+     if(tt==='g'||tt==='f'||tt==='m'||tt==='s'){
+-      const dx=c-r,dy=r+c+1-64,color=dy<0?(dx>=0?'#9fc778':'#4c8b4b'):(dx>=0?'#c8e3a5':'#245e3d');
+-      diamondPath(sx,sy+b,a+.3,b+.3);ctx.fillStyle=color;ctx.globalAlpha=.48;ctx.fill();ctx.globalAlpha=1;
++      districtTint(sx,sy+b,a+.3,b+.3,boundary,colors);
+     }
+     if(tt==="g"&&hsh(r,c,2)>.5){diamondPath(sx,sy+b,a,b);ctx.fillStyle="rgba(255,255,220,.05)";ctx.fill()}
+     if(S.season===3&&tt!=="w"){diamondPath(sx,sy+b,a+.5,b+.5);ctx.fillStyle="rgba(244,248,255,.42)";ctx.fill()}else if(S.season===2&&tt==="g"){diamondPath(sx,sy+b,a+.5,b+.5);ctx.fillStyle="rgba(214,150,60,.10)";ctx.fill()}
+@@ -932,10 +962,10 @@ function draw(){const RS=(typeof rangeShow==="function")?rangeShow():null;TAGHIT
+   if(ecoGroundDraw)ecoGroundDraw();
+   // objects
+   const OCCF=new Set();for(const k in S.b){const v=S.b[k],[br,bc]=k.split(",").map(Number),bn=v.n||1;for(let i=0;i<bn;i++)for(let j=0;j<bn;j++)OCCF.add((br+i)*N+bc+j)}
+-  DECOR.forEach(d=>{if(OCCF.has(d.r*N+d.c)||treeHidden(d.r,d.c)||(G4&&(d.rock||d.lone)&&g4DecorHide(d,OCCF)))return;{const q=wpos(d.r,d.c),qx=q.x*z+view.x,qy=q.y*z+view.y;if(qx<-a*3||qx>W+a*3||qy<-b*8||qy>H+b*3)return}objs.push({depth:d.r+d.c+.5+d.dy,box:[d.r+.2,d.r+.8,d.c+.2,d.c+.8],f:()=>{const m=META[d.img];const p=wpos(d.r+.5+(d.dy-d.dx)/2,d.c+.5+(d.dy+d.dx)/2);const fx=p.x,fy=p.y+TH*.25;
++  DECOR.forEach(d=>{const k=d.r+','+d.c;if(OCCF.has(d.r*N+d.c)||treeHidden(d.r,d.c)||S.eco?.paths?.river?.[k]||S.eco?.paths?.mountain?.[k]||S.eco?.paths?.tram?.[k]||(G4&&(d.rock||d.lone)&&g4DecorHide(d,OCCF)))return;{const q=wpos(d.r,d.c),qx=q.x*z+view.x,qy=q.y*z+view.y;if(qx<-a*3||qx>W+a*3||qy<-b*8||qy>H+b*3)return}objs.push({depth:d.r+d.c+.5+d.dy,box:[d.r+.2,d.r+.8,d.c+.2,d.c+.8],f:()=>{const m=META[d.img];const p=wpos(d.r+.5+(d.dy-d.dx)/2,d.c+.5+(d.dy+d.dx)/2);const fx=p.x,fy=p.y+TH*.25;
+       const w=TW*d.s,h=w*m.h/m.w;const im=canvasImage(d.img,!inZone(d.r,d.c));if(!im)return;
+       ctx.drawImage(im,(fx-m.ax*w)*z+view.x,(fy-m.ay*h)*z+view.y,w*z,h*z)}})});
+-  BIGD.forEach(d=>{if(d.img.startsWith("fc")&&(treeHidden(d.r,d.c)||treeHidden(d.r+1,d.c+1)))return;const m=MTM[d.img];objs.push({depth:d.r+d.c+d.n,box:[d.r,d.r+d.n,d.c,d.c+d.n],f:()=>{
++  BIGD.concat(window.EcoCityWorld.paintedMountains(S)).forEach(d=>{if(d.img.startsWith("fc")&&(treeHidden(d.r,d.c)||treeHidden(d.r+1,d.c+1)))return;const m=MTM[d.img];objs.push({depth:d.r+d.c+d.n,box:[d.r,d.r+d.n,d.c,d.c+d.n],f:()=>{
+       let lit=false;for(let i=0;i<d.n&&!lit;i++)for(let j=0;j<d.n;j++)if(inZone(d.r+i,d.c+j)){lit=true;break}
+       const z=view.z,p=wpos(d.r+d.n/2,d.c+d.n/2);p.y+=d.n*TH/2;
+       const w=d.n*TW/m.dw,h=w*m.h/m.w*(.5/m.dh),ax=d.flip?1-m.ax:m.ax;const x=(p.x-ax*w)*z+view.x,y=(p.y-m.ay*h)*z+view.y;
+@@ -7412,6 +7442,8 @@ if (!window.EcoCityModel || !window.EcoCityWorld || !window.EcoCityRuntime || !w
+ }
+ {
+   const EM = window.EcoCityModel,EW=window.EcoCityWorld,ER=window.EcoCityRuntime;
++  const originalTerrain=terr;
++  terr=(r,c)=>EW.terrainAt(S,r,c,originalTerrain(r,c));
+   const projectEnv={size:N,terrain:(r,c)=>terr(r,c),natural:(r,c)=>T[r]&&T[r][c],inZone:(r,c)=>inZone(r,c)};
+   Object.values(EM.CATALOG).filter(d=>d.kind==='building').forEach(d=>{
+     DEFS[d.id] = {nm:d.label,img:d.img,n:d.n||1,fill:.95,m:d.cost||0,w:0,xp:0,eco:1,tip:d.description||d.label};
+@@ -7481,7 +7513,8 @@ if (!window.EcoCityModel || !window.EcoCityWorld || !window.EcoCityRuntime || !w
+       tcatList=c=>(EM.CATEGORIES.find(x=>x.id===c)||{items:[]}).items.slice();
+       tcatOf=t=>(EM.CATEGORIES.find(c=>c.items.includes(t))||{}).id||'life';
+       const cancel=document.getElementById('toolcancel');cancel.onclick=h.cancel;
+-      document.getElementById('bookbtn').onclick=()=>modal('설계 도움말','<p>왼쪽 메뉴에서 시설을 골라 지도에 놓으세요. 길과 보전 구역은 끌어서 그려요.</p><p>건물을 누르면 이름과 이유를 기록하고 친환경 항목을 적용할 수 있어요. 경로 확인에서는 출발지와 목적지를 골라 연결을 살펴보세요.</p><p>비용과 칸수는 수업용 모형 값입니다. 변경은 자동 저장되며 되돌리기로 취소할 수 있어요.</p>',[{t:'닫기'}]);
++      document.getElementById('bookbtn').onclick=h.openTutorial;
++      document.getElementById('boastbtn').onclick=h.openShare;
+     }
+   });
+ }
