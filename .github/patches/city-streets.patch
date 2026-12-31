@@ -1,0 +1,1180 @@
+diff --git a/eco-adapter.js b/eco-adapter.js
+index 40f5e40..7b9ce57 100644
+--- a/eco-adapter.js
++++ b/eco-adapter.js
+@@ -251,7 +251,7 @@
+       if (!active) return;
+       const d = M.CATALOG[active.id];
+       text.textContent = movingKey ? '옮길 빈 곳을 누르세요 · 취소는 Esc' :
+-        active.id==='eco_erase' ? '구간 지우기 · 다른 종류의 경로도 함께 지울 수 있어요' :
++        active.id==='eco_erase' ? '지우기 · 시설을 누르거나 타일 위를 끌어 주세요' :
+         d.kind === 'building' ? d.label + ' · ' + active.size + '×' + active.size + '칸 · 놓을 곳을 누르세요' :
+         d.label + (active.erase ? ' 지우기' : ' 그리기') + ' · 지도에서 끌거나 칸을 누르세요';
+     }
+@@ -333,13 +333,20 @@
+       }
+       e.preventDefault(); e.stopImmediatePropagation();
+       canvas.setPointerCapture(e.pointerId);
+-      stroke = { id: e.pointerId, before: snapshot(), kind, erase: active.erase, seen: new Set(), last: null };
+-      paintAt(eventCell(e));
++      const first=eventCell(e);
++      stroke = {id:e.pointerId,before:snapshot(),kind,erase:active.erase,seen:new Set(),last:null,first,x:e.clientX,y:e.clientY,dragged:false};
++      if(kind!=='eraseAll')paintAt(first);
+     }, true);
+     canvas.addEventListener('pointermove', e => {
+       hoverCell = eventCell(e);
+       if (stroke && e.pointerId === stroke.id) {
+-        e.preventDefault(); e.stopImmediatePropagation(); paintAt(hoverCell);
++        e.preventDefault();e.stopImmediatePropagation();
++        if(stroke.kind==='eraseAll'&&!stroke.dragged){
++          if(Math.hypot(e.clientX-stroke.x,e.clientY-stroke.y)<6)return;
++          stroke.dragged=true;
++          paintAt(stroke.first);
++        }
++        paintAt(hoverCell);
+       }
+     }, true);
+     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+@@ -351,7 +358,14 @@
+           return;
+         }
+         if (!stroke || e.pointerId !== stroke.id) return;
+-        e.preventDefault(); e.stopImmediatePropagation();
++        e.preventDefault();e.stopImmediatePropagation();
++        if(event==='pointerup'&&stroke.kind==='eraseAll'&&!stroke.dragged){
++          const [sx,sy]=bridge.canvasXY(e.clientX,e.clientY);
++          const picked=bridge.hitBuilding(sx,sy,e.pointerType==='touch');
++          const origin=picked?.k?.split(',').map(Number);
++          const cell=origin&&origin.length===2&&origin.every(Number.isInteger)?{r:origin[0],c:origin[1]}:eventCell(e);
++          paintAt(cell);
++        }
+         finishStroke();
+       }, true);
+     }
+@@ -474,7 +488,9 @@
+ 
+       drawPath(Object.keys(S.eco.paths.bus || {}),'#8b4bc0',true,'');
+       drawPath(Object.keys(S.eco.paths.bike || {}),'#147d9b',false,'');
++      root.EcoCityRiverPark?.draw?.(S,{model:M,ctx,point,scale:bridge.scale,env,viewport:bridge.viewport});
+       root.EcoTraffic?.drawTramTracks?.(S,{ctx,point,scale:bridge.scale,env});
++      root.EcoCitySignals?.draw?.(S,{ctx,point,scale:bridge.scale,env,revision:changeSerial,viewport:bridge.viewport,time:Date.now()/1000});
+       if(bridge.drawEntrances)bridge.drawEntrances();
+       for(const item of supplies.links){
+         const link=item.link,path=Array.isArray(link.path)?link.path:[],power=link.type==='power-supply';
+diff --git a/eco-art.js b/eco-art.js
+index 353f033..264cb05 100644
+--- a/eco-art.js
++++ b/eco-art.js
+@@ -8,8 +8,11 @@
+   images["s_recycle_rear"]={"file":"s_recycle_rear.png","width":1254,"height":1254,"crop":{"w":758,"h":853,"y":208,"x":251},"foot":[789,1060]};rearVariants["s_recycle"]="s_recycle_rear";
+   images.eco_stop_v3.mirror = true; // The source's open side is on the lower left.
+   function facing(entry,rotation){const order=['c+','r+','c-','r-'],index=(Math.max(0,order.indexOf(entry))+((rotation%4+4)%4))%4;return{entry:order[index],rear:index>=2,flip:index%2===1};}
++  const projectedSites=new Set(['eco_tramstop','eco_school','eco_resident','eco_recycler','eco_repair','eco_water','eco_purifier','eco_rain','eco_smartfarm']);
++  const facilityFacades={eco_recycler:'city-streets-recycler',eco_repair:'city-streets-repair'};
++  Object.assign(images,{"city-streets-recycler":{"file":"city-streets-recycler.jpg","width":640,"height":320},"city-streets-repair":{"file":"city-streets-repair.jpg","width":640,"height":320}});
+   const drawnSites=new Set(['eco_camp','eco_urbanforest','eco_sportspark','eco_plaza','eco_evcharge','eco_h2charge','eco_rain','eco_resident',
+-    'eco_library','eco_care','eco_repair','eco_play','eco_tramstop','eco_recycler','eco_school','eco_park','eco_lakepark']);
++    'eco_library','eco_care','eco_play','eco_park','eco_lakepark',...projectedSites]);
+   for(const views of Object.values(photoArt))for(const photo of views)images[photo.name]=photo;
+   function siteGrid(entry,u,v){
+     if(entry==='r+')return [v,1-u];
+@@ -148,7 +151,7 @@
+       const fallback={x:left,y:top,w:Math.max(...xs)-left,h:Math.max(...ys)-top};
+       const entry=(type==='eco_tramstop' && M.stationTrackEntry(B.state(),b,B.env)) || b.entry||b.eco?.entry||'c+';
+       const orientation=facing(entry,B.rotation?B.rotation():B.state()?.eco?.viewRotation||0);
+-      const photo=type==='eco_recycler' ? null : photoArt[type]?.[orientation.rear?1:0] || photoArt[type]?.[0];
++      const photo=projectedSites.has(type)?null:photoArt[type]?.[orientation.rear?1:0]||photoArt[type]?.[0];
+       const flip=orientation.flip!==!!photo?.flip;
+       const rect=photo?photoFrame(b,n,photo,flip):fallback;
+       const visible=B.viewport?.(),origin=screen(rect);
+@@ -157,19 +160,12 @@
+       const entrance=siteEntrance(entry,clamp(offset,0,n-1),n);
+       function at(u,v,h=0){const [r,c]=siteGrid(entry,u,v),p=screen(P(b.r+r*n,b.c+c*n));return{x:p.x,y:p.y-h*z};}
+       C.save();
+-      if(type==='eco_tramstop'&&M.stationTrackEntry(B.state(),b,B.env)){
+-        function apron(u0,u1,v0,v1,color,height=0){
+-          const points=[[u0,v0],[u1,v0],[u1,v1],[u0,v1]].map(([u,v])=>at(u,v,height));
+-          C.beginPath();
+-          points.forEach((p,i)=>i?C.lineTo(p.x,p.y):C.moveTo(p.x,p.y));
+-          C.closePath();C.fillStyle=color;C.fill();
+-        }
+-        apron(.035,.965,.82,1,'#c8d3cc');
+-        apron(.13,.87,.902,.978,'#e9d28d');
+-        apron(.035,.965,.979,1,'#f0f2e5');
+-      }
+       const renderedPhoto=photo&&drawPhoto(photo,rect,flip,at,entrance,z);
+-      if(!renderedPhoto&&!siteDesigns.draw(type,{ctx:C,at,scale:z,entrance}))drawLocalFacility(type,C,z,at,entrance);
++      const facadeName=facilityFacades[type];
++      if(facadeName&&!B.images[facadeName])B.need(facadeName);
++      if(!renderedPhoto&&!siteDesigns.draw(type,{ctx:C,at,scale:z,entrance,facadeTexture:B.images[facadeName]})){
++        drawLocalFacility(type,C,z,at,entrance);
++      }
+       const key=b.k||b.key;
+       B.rects[key]=renderedPhoto?{...rect,spr:photo.name,flip}:fallback;
+       if(B.selection()?.k===key){
+@@ -220,5 +216,5 @@
+     }
+     return{layout,drawBuilding,drawEntrances,routeFor};
+   }
+-  return{images,profiles,rearVariants,drawnSites,photoArt,facing,siteGrid,siteEntrance,install};
++  return{images,profiles,rearVariants,drawnSites,projectedSites,photoArt,facing,siteGrid,siteEntrance,install};
+ });
+diff --git a/eco-model.js b/eco-model.js
+index f0ad160..552d30b 100644
+--- a/eco-model.js
++++ b/eco-model.js
+@@ -65,9 +65,9 @@
+   var CATEGORIES = Object.freeze([
+     { id: 'basic', label: '기본 타일', items: ['road', 'eco_walk', 'eco_conserve', 'eco_river'] },
+     { id: 'green', label: '녹지 시설', items: ['eco_park', 'eco_lakepark', 'eco_tree', 'eco_camp', 'eco_urbanforest'] },
+-    { id: 'transport', label: '대중교통', items: ['eco_bike', 'eco_stop', 'eco_bus', 'eco_tram', 'eco_tramstop'] },
++    { id: 'transport', label: '대중교통 시설', items: ['eco_bike', 'eco_stop', 'eco_bus', 'eco_tram', 'eco_tramstop'] },
+     { id: 'energy', label: '에너지 시설', items: ['eco_solarfarm', 'eco_windfarm', 'eco_hydrogen', 'eco_bio', 'eco_evcharge', 'eco_h2charge'] },
+-    { id: 'water', label: '물 관리 센터', items: ['eco_water', 'eco_purifier', 'eco_rain'] },
++    { id: 'water', label: '물 관리 시설', items: ['eco_water', 'eco_purifier', 'eco_rain'] },
+     { id: 'resource', label: '자원순환 시설', items: ['eco_sort', 'eco_recycler', 'eco_share', 'eco_repair'] },
+     { id: 'infrastructure', label: '기반 시설', items: ['eco_hall', 'eco_civic', 'eco_police', 'eco_fire', 'eco_school', 'eco_library', 'eco_sportspark', 'eco_care', 'eco_hospital'] },
+     { id: 'life', label: '생활 시설', items: ['eco_home', 'eco_apartment'] },
+@@ -564,16 +564,23 @@
+       return success('시설을 옮겼습니다.', { key: next, uid: found.b.eco.uid });
+     });
+   }
+-  function remove(S, key) {
+-    return edit(S, function (D) {
+-      var found = resolve(D, key);
+-      if (!found) return fail('삭제할 시설을 찾을 수 없습니다.');
+-      if (found.b.type === 'hall') return fail('기본 시청은 유지합니다.');
+-      var uid = found.b.eco.uid, refund = Math.floor(found.b.eco.paidCost / 2);
+-      delete D.b[found.key]; D.money += refund;
+-      D.eco.links = D.eco.links.filter(function (link) { return link.from !== uid && link.to !== uid; });
+-      return success('시설과 연결 정보를 삭제했습니다.', { key: found.key, refund: refund });
+-    });
++  function removeDraft(D,found) {
++    if(!found)return fail('삭제할 시설을 찾을 수 없습니다.');
++    if(found.b.type==='hall')return fail('기본 시청은 유지합니다.');
++    const uid=found.b.eco.uid,refund=Math.floor(found.b.eco.paidCost/2);
++    delete D.b[found.key];
++    D.eco.links=D.eco.links.filter(link=>link.from!==uid&&link.to!==uid);
++    D.money+=refund;
++    return success('시설과 연결 정보를 삭제했습니다.',{key:found.key,refund});
++  }
++  function remove(S,key){return edit(S,D=>removeDraft(D,resolve(D,key)));}
++
++  function facilityAt(S,r,c){
++    for(const [key,b] of Object.entries(S.b||{})){
++      const p=parseKey(key),n=entranceDetails(b).n;
++      if(p&&r>=p.r&&r<p.r+n&&c>=p.c&&c<p.c+n)return {key,b};
++    }
++    return null;
+   }
+   function resizePark(S, key, n, env) {
+     return edit(S, function (D) {
+@@ -597,6 +604,8 @@
+       if (!inside(r, c, env)) return fail('지도 안을 선택해 주세요.');
+       var key = keyOf(r, c), isConserve = kind === 'conserve';
+       if(kind==='eraseAll'){
++        const found=facilityAt(D,r,c);
++        if(found?.b.type==='hall')return fail('기본 시청은 유지합니다.');
+         let refund=0,changed=false;
+         for(const layer of ['road','walk','bike','bus','tram','river','conserve']){
+           const map=layer==='road'?D.roads:layer==='conserve'?D.eco.conservation.cells:D.eco.paths[layer];
+@@ -608,7 +617,16 @@
+           if(paid)delete paid[key];
+         }
+         D.money+=refund;
+-        return success(changed?'선택한 칸의 경로와 구역을 지웠습니다.':'',{key,kind,refund,changed});
++        if(!object(D.eco.clearedBaseRoads))D.eco.clearedBaseRoads={};
++        if(!D.eco.clearedBaseRoads[key] && (D.eco.world?.tiles?.[r]?.[c]==='p'||env?.natural?.(r,c)==='p')){
++          D.eco.clearedBaseRoads[key]=1;changed=true;
++        }
++        if(found){
++          const removed=removeDraft(D,found);
++          if(!removed.ok)return removed;
++          refund+=removed.refund;changed=true;
++        }
++        return success(changed?'선택한 시설 또는 타일을 지웠습니다.':'',{key,kind,refund,changed});
+       }
+       var isTerrain = kind === 'river' || kind === 'mountain';
+       var map = isConserve ? D.eco.conservation.cells : kind === 'road' ? D.roads : D.eco.paths[kind];
+diff --git a/eco-riverpark.js b/eco-riverpark.js
+new file mode 100644
+index 0000000..c615fef
+--- /dev/null
++++ b/eco-riverpark.js
+@@ -0,0 +1,97 @@
++
++(function(root,factory){
++  const api=factory();
++  if(typeof module==='object'&&module.exports)module.exports=api;
++  if(root)root.EcoCityRiverPark=api;
++})(typeof globalThis!=='undefined'?globalThis:this,function(){
++  'use strict';
++  const neighbors=[[-1,0],[1,0],[0,-1],[0,1]];
++  const entries=new WeakMap(),key=(r,c)=>r+','+c;
++  function plan(S,env,model){
++    const river=S.eco?.paths?.river, old=entries.get(S);
++    if(!river||!env?.terrain||!Object.keys(river).length)return new Map();
++    if(old&&old.river===river&&old.stateEco===S.eco&&old.roads===S.roads&&old.buildings===S.b&&old.env===env)return old.map;
++    const paths=S.eco.paths||{}, conservation=S.eco.conservation?.cells||{};
++    const occupied=model.occupiedCells(S,env),size=Number(env.size)||64,map=new Map();
++    for(const k of Object.keys(river)){
++      if(!river[k])continue;
++      const [r,c]=k.split(',').map(Number);
++      if(!Number.isInteger(r)||!Number.isInteger(c))continue;
++      for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){
++        const rr=r+dr,cc=c+dc,at=key(rr,cc);
++        if(rr<0||rr>=size||cc<0||cc>=size||map.has(at)||river[at]||occupied.has(at))continue;
++        if((env.inZone&&!env.inZone(rr,cc))||conservation[at]||S.roads?.[at]||['walk','bike','bus','tram'].some(x=>paths[x]?.[at]))continue;
++        if(!['g','s'].includes(env.terrain(rr,cc)))continue;
++        const shore=neighbors.filter(([ar,ac])=>river[key(rr+ar,cc+ac)]);
++        map.set(at,{r:rr,c:cc,n:1,shore,seed:(rr*41+cc*29)%97});
++      }
++    }
++    entries.set(S,{river,stateEco:S.eco,roads:S.roads,buildings:S.b,env,map});
++    return map;
++  }
++  function draw(S,opts){
++    const {env,model,ctx,point}=opts;
++    const map=plan(S,env,model);
++    if(!map.size)return;
++    const z=opts.scale?.()||1,view=opts.viewport?.();
++    const visible=[...map.values()].filter(p=>{
++      if(!view)return true;
++      const q=point(p.r+.5,p.c+.5);
++      return q.x>-120&&q.y>-120&&q.x<view.width+120&&q.y<view.height+120;
++    });
++    function polygon(p,coords,color){
++      ctx.beginPath();
++      for(const [i,[r,c]]of coords.entries()){
++        const q=point(p.r+r,p.c+c);
++        i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y);
++      }
++      ctx.closePath();ctx.fillStyle=color;ctx.fill();
++    }
++    function line(p,coords,color,size){
++      ctx.beginPath();
++      for(const [i,[r,c]]of coords.entries()){
++        const q=point(p.r+r,p.c+c);
++        i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y);
++      }
++      ctx.strokeStyle=color;ctx.lineWidth=Math.max(.65,size*z);ctx.stroke();
++    }
++    function plant(p,pr,pc,scale){
++      const pos=point(p.r+pr,p.c+pc);
++      ctx.beginPath();ctx.ellipse(pos.x+3*z,pos.y+1.5*z,6*z*scale,3*z*scale,0,0,Math.PI*2);ctx.fillStyle='rgba(38,66,43,.22)';ctx.fill();
++      ctx.beginPath();ctx.moveTo(pos.x,pos.y);ctx.lineTo(pos.x,pos.y-10*z*scale);ctx.strokeStyle='#80694a';ctx.lineWidth=Math.max(.65,1.9*z*scale);ctx.stroke();
++      for(const [x,y,r,col]of [[-3,11,5,'#487456'],[2,12,5,'#658f60'],[0,15,4.4,'#81a16d']]){
++        ctx.beginPath();ctx.ellipse(pos.x+x*z*scale,pos.y-y*z*scale,r*z*scale,.85*r*z*scale,0,0,Math.PI*2);ctx.fillStyle=col;ctx.fill();
++      }
++    }
++    ctx.save();ctx.lineCap='round';ctx.lineJoin='round';
++    for(const p of visible){
++      polygon(p,[[0,0],[0,1],[1,1],[1,0]],p.seed%2?'rgba(105,151,98,.48)':'rgba(125,165,106,.47)');
++      for(const [r,c]of p.shore){
++        const shore=r<0?[[0,0],[0,1],[.13,1],[.13,0]]:r>0?[[.87,0],[.87,1],[1,1],[1,0]]:
++          c<0?[[0,0],[0,.13],[1,.13],[1,0]]:[[0,.87],[0,1],[1,1],[1,.87]];
++        polygon(p,shore,'rgba(96,133,86,.86)');
++        for(const t of [.15,.36,.67,.86]){
++          const pr=r<0?.052:r>0?.948:t,pc=c<0?.052:c>0?.948:t;
++          line(p,[[pr+.012,pc],[pr-.020,pc+.030]],'#c2bb88',2.5);
++        }
++      }
++      const connected=neighbors.filter(([r,c])=>map.has(key(p.r+r,p.c+c)));
++      for(const [r,c]of connected.length?connected:[[1,0],[-1,0]]){
++        const span=connected.length?.50:.22,end=[.5+r*span,.5+c*span];
++        line(p,[[.5,.5],end],'#aa9c79',11.3);
++        line(p,[[.5,.5],end],'#e0d2aa',8.9);
++      }
++    }
++    for(const p of visible.sort((a,b)=>point(a.r+.5,a.c+.5).y-point(b.r+.5,b.c+.5).y)){
++      const a=p.seed%2?.28:.75,b=p.seed%4<2?.27:.72;
++      plant(p,a,b,.80+(p.seed%3)*.14);
++      if(p.seed%5===0){
++        const x=a<.5?.72:.27,y=b<.5?.70:.30;
++        line(p,[[x-.068,y],[x+.068,y]],'#8a664a',5);
++        line(p,[[x-.066,y+.016],[x+.066,y+.016]],'#caa374',2.2);
++      }
++    }
++    ctx.restore();
++  }
++  return {plan,draw};
++});
+diff --git a/eco-rules.js b/eco-rules.js
+index 1d64c90..453c405 100644
+--- a/eco-rules.js
++++ b/eco-rules.js
+@@ -121,6 +121,7 @@
+     });
+ 
+     var parks = list.filter(function (b) { return !b.building && has(PARKS, typeOf(b)); });
++    const riverParks=[...(globalThis.EcoCityRiverPark?.plan(S,env,M)?.values()||[])];
+     var resources = list.filter(function (b) { return has(RESOURCES, typeOf(b)) && operations[b.uid].operating; });
+     list.forEach(function (b) {
+       var type = typeOf(b), operation = operations[b.uid], district = districtFor(b), group = districtMap[district];
+@@ -129,7 +130,7 @@
+       });
+       if (!b.building && has(HOMES, type)) {
+         group.households++;
+-        var park = parks.some(function (facility) { return withinRange(b, facility); });
++        var park = parks.some(function (facility) { return withinRange(b, facility); }) || riverParks.some(cell=>withinRange(b,cell));
+         var resource = resources.some(function (facility) { return withinRange(b, facility); });
+         var rate = [operation.power, operation.water, park, resource].reduce(function (sum, supplied) { return sum + (supplied ? 1 : -1); }, 0);
+         group.rate += rate;
+diff --git a/eco-signals.js b/eco-signals.js
+new file mode 100644
+index 0000000..fcbf9be
+--- /dev/null
++++ b/eco-signals.js
+@@ -0,0 +1,120 @@
++
++(function(root,factory){
++  const api=factory();
++  if(typeof module==='object'&&module.exports)module.exports=api;
++  if(root)root.EcoCitySignals=api;
++})(typeof globalThis!=='undefined'?globalThis:this,function(){
++  'use strict';
++  const SPACING=6;
++  const axes=[['r',1,0],['c',0,1]];
++  const plans=new WeakMap();
++  const key=(r,c)=>r+','+c;
++  const positive=(n,m)=>((n%m)+m)%m;
++  function plan(S,env,revision){
++    const roads=S.roads||{}, rivers=S.eco?.paths?.river, removed=S.eco?.clearedBaseRoads;
++    const old=plans.get(S);
++    if(old&&old.revision===revision&&old.roads===roads&&old.rivers===rivers&&old.removed===removed&&old.env===env)return old.map;
++    const size=Number(env?.size)||64;
++    const onRoad=(r,c)=>r>=0&&r<size&&c>=0&&c<size&&(roads[key(r,c)]||env?.terrain?.(r,c)==='p');
++    const safe=(r,c)=>!rivers?.[key(r,c)]&&env?.natural?.(r,c)!=='w';
++    const map=new Map();
++    function add(r,c,approaches){
++      if(!safe(r,c))return;
++      map.set(key(r,c),{r,c,approaches,junction:new Set(approaches.map(a=>a[0])).size>1,offset:(17*r+11*c)%12});
++    }
++    for(let r=0;r<size;r++)for(let c=0;c<size;c++){
++      if(!onRoad(r,c))continue;
++      const sides=[];
++      for(const [axis,dr,dc] of axes) for(const sign of [-1,1]){
++        if(onRoad(r+dr*sign,c+dc*sign))sides.push([axis,sign]);
++      }
++      if(sides.length>=3)add(r,c,sides);
++    }
++    function nearJunction(r,c,dr,dc){
++      return [-2,-1,0,1,2].some(n=>map.get(key(r+dr*n,c+dc*n))?.junction);
++    }
++    for(const [axis,dr,dc] of axes){
++      const pr=dc,pc=dr;
++      const straight=(r,c)=>onRoad(r,c)&&!onRoad(r-pr,c-pc)&&!onRoad(r+pr,c+pc)&&safe(r,c);
++      for(let r=0;r<size;r++)for(let c=0;c<size;c++){
++        if(!straight(r,c)||straight(r-dr,c-dc))continue;
++        for(let i=1;straight(r+dr*i,c+dc*i);i++){
++          const rr=r+dr*i,cc=c+dc*i;
++          if(i%SPACING===0&&onRoad(rr+dr,cc+dc)&&!nearJunction(rr,cc,dr,dc)){
++            add(rr,cc,[[axis,-1],[axis,1]]);
++          }
++        }
++      }
++    }
++    plans.set(S,{revision,roads,rivers,removed,env,map});
++    return map;
++  }
++  function phase(info,axis,time){
++    if(!info.junction){
++      const at=positive(time+info.offset,15);
++      return at<9?'green':at<11?'amber':'red';
++    }
++    const at=positive(time+info.offset+(axis==='c'?11:0),22);
++    return at<8?'green':at<10?'amber':'red';
++  }
++  function draw(S,opts){
++    const {ctx,point,scale,env,revision,time}=opts;
++    if(!ctx||!point)return;
++    const z=typeof scale==='function'?scale():1;
++    const now=Number.isFinite(time)?time:Date.now()/1000;
++    const visible=opts.viewport?.();
++    function shape(r,c,vertices,color){
++      ctx.beginPath();
++      for(let i=0;i<vertices.length;i++){
++        const [u,v]=vertices[i],p=point(r+u,c+v);
++        i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y);
++      }
++      ctx.closePath();ctx.fillStyle=color;ctx.fill();
++    }
++    function line(p,q,color,width){
++      ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);
++      ctx.strokeStyle=color;ctx.lineWidth=Math.max(.65,width*z);ctx.stroke();
++    }
++    function quad(r,c,axis,a,b,left,right,color){
++      const p=(parallel,perpendicular)=>axis==='r'?[parallel,perpendicular]:[perpendicular,parallel];
++      shape(r,c,[p(a,left),p(a,right),p(b,right),p(b,left)],color);
++    }
++    ctx.save();ctx.lineCap='round';ctx.setLineDash([]);
++    const heads=[];
++    for(const x of plan(S,env,revision).values()){
++      const {r,c,approaches,junction}=x, center=point(r+.5,c+.5);
++      if(visible&&(center.x < -110 || center.x>visible.width+110 || center.y < -90 || center.y>visible.height+110))continue;
++      const stripes=(axis,at)=>{
++        for(let i=0;i<6;i++){
++          const left=.15+i*.118;
++          quad(r,c,axis,at-.079,at+.079,left,left+.078,'rgba(252,250,227,.96)');
++        }
++      };
++      if(!junction)stripes(approaches[0][0],.5);
++      for(const [axis,sign]of approaches){
++        if(junction)stripes(axis,.5+.27*sign);
++        const along=junction?.5+.37*sign:.5+.235*sign;
++        const across=axis==='r'?(sign<0?.108:.892):(sign<0?.892:.108);
++        const [rr,cc]=axis==='r'?[along,across]:[across,along];
++        const lamp=point(r+rr,c+cc);
++        heads.push({lamp,state:phase(x,axis,now)});
++        if(!junction)quad(r,c,axis,along-.011,along+.011,across>.5?.5:.15,across>.5?.85:.5,'rgba(252,250,227,.95)');
++      }
++    }
++    for(const {lamp:p,state} of heads.sort((a,b)=>a.lamp.y-b.lamp.y)){
++      const stem={x:p.x,y:p.y-21*z},top={x:p.x,y:p.y-25*z};
++      line(p,{x:p.x+6*z,y:p.y+2*z},'rgba(27,40,36,.28)',3.2);
++      line(p,stem,'#435550',2.9);
++      line({x:p.x-.55*z,y:p.y-.6*z},{x:p.x-.55*z,y:stem.y},'#bbc8bc',.9);
++      const w=Math.max(4,6.1*z),h=Math.max(10,15*z);
++      ctx.beginPath();ctx.roundRect(top.x-w/2,top.y-h/3,w,h,Math.min(2,w/3));
++      ctx.fillStyle='#253331';ctx.fill();ctx.lineWidth=.5;ctx.strokeStyle='#80938a';ctx.stroke();
++      for(const [i,lamp,color,off] of [[0,'red','#ff7460','#683d36'],[1,'amber','#ffd269','#65533a'],[2,'green','#76f6a2','#335d48']]){
++        const y=top.y-h/3+h*(.2+i*.3);
++        ctx.beginPath();ctx.arc(top.x,y,Math.max(.85,1.52*z),0,Math.PI*2);ctx.fillStyle=state===lamp?color:off;ctx.fill();
++      }
++    }
++    ctx.restore();
++  }
++  return {plan,phase,draw};
++});
+diff --git a/eco-site-designs.js b/eco-site-designs.js
+index 4288c3f..036554f 100644
+--- a/eco-site-designs.js
++++ b/eco-site-designs.js
+@@ -29,7 +29,7 @@
+         .map(([x, y]) => [u + radius * x, v + radius * y]));
+   }
+ 
+-  function drawing(ctx, at, scale, entrance) {
++  function drawing(ctx, at, scale, entrance, facadeTexture) {
+     const origin = at(0, 0, 0), uAxis = at(1, 0, 0), vAxis = at(0, 1, 0);
+     const handedness = Math.sign((uAxis.x - origin.x) * (vAxis.y - origin.y) - (uAxis.y - origin.y) * (vAxis.x - origin.x));
+ 
+@@ -86,6 +86,17 @@
+     const cylinder = (u, v, rx, ry, bottom, top, colors) => prism(ellipse(u, v, rx, ry), bottom, top, colors);
+     const face = (u0, u1, v, bottom, top, color) => fill([[u0, v, bottom], [u1, v, bottom], [u1, v, top], [u0, v, top]], color);
+ 
++    function textureFront(u0,u1,v,low,high){
++      if(!facadeTexture||!frontFacing([u1,v],[u0,v]))return false;
++      const p=at(u0,v,high),q=at(u1,v,high),r=at(u0,v,low);
++      const w=facadeTexture.naturalWidth||facadeTexture.width,h=facadeTexture.naturalHeight||facadeTexture.height;
++      if(!w||!h)return false;
++      ctx.save();
++      ctx.transform((q.x-p.x)/w,(q.y-p.y)/w,(r.x-p.x)/h,(r.y-p.y)/h,p.x,p.y);
++      ctx.drawImage(facadeTexture,0,0,w,h);
++      ctx.restore();
++      return true;
++    }
+     function lot(color, border) {
+       rect(.015, .015, .985, .985, border);
+       rect(.034, .034, .966, .966, color);
+@@ -108,7 +119,7 @@
+       box(u, v, u + w, v + d, 6, 9, board);
+     }
+ 
+-    return { ctx, at, scale, fill, line, rect, oval, box, cylinder, face, frontFacing, roofFace, lot, gate, features, bench };
++    return { ctx, at, scale, fill, line, rect, oval, box, cylinder, face, frontFacing, roofFace, textureFront, lot, gate, features, bench };
+   }
+ 
+   function tent(d, u, v, width, depth, colors) {
+@@ -236,37 +247,86 @@
+     d.ctx.fillText('H₂', badge.x, badge.y);
+   }
+ 
+-  function rainwater(d) {
+-    d.lot('#b2c7a5', '#819b83');
+-    d.rect(.095, .09, .906, .861, '#ccdcd1');
+-    d.gate(.84, .195, '#dce9df');
+-    d.oval(.35, .47, .263, .272, shade);
+-    d.rect(.535, .58, .832, .75, '#a1bab7');
+-    for (const x of [.56, .61, .66, .71, .76, .81]) d.line([[x, .594], [x, .735]], '#6f9496', 1.55);
+-    d.features([
+-      [.34, .38, () => {
+-        d.cylinder(.35, .404, .239, .229, 0, 5, steel);
+-        d.cylinder(.35, .404, .216, .207, 4, 43, ['#72c6d7', '#2f7893', '#4ea0b7']);
+-        d.cylinder(.35, .404, .221, .211, 8, 12, [null, '#3a8da6', '#66b3c2']);
+-        d.cylinder(.35, .404, .221, .211, 28, 31, [null, '#3a8da6', '#66b3c2']);
+-        d.cylinder(.35, .404, .233, .225, 40, 46, ['#afd9dc', '#367e95', '#75b9c9']);
+-        d.oval(.35, .404, .190, .182, '#3b899f', 46);
+-        d.oval(.35, .404, .169, .163, '#70c3d2', 46.1);
+-        d.line([[.236, .432, 46.2], [.298, .368, 46.2], [.384, .334, 46.2]], '#b6e9e8', 2.2);
+-        d.cylinder(.374, .400, .081, .077, 46, 51, ['#9ecfce', '#4b8e9d', '#75aeb7']);
+-      }],
+-      [.737, .47, () => {
+-        d.box(.61, .244, .846, .657, 0, 24, steel);
+-        d.box(.583, .219, .878, .609, 23, 29, ['#5ea5b4', '#3c7483', '#458f9d']);
+-        for (const u of [.635, .699, .762, .824]) d.line([[u, .229, 29], [u, .594, 29]], '#8ac4ca', 1.3);
+-        d.line([[.872, .6, 28], [.885, .652, 26], [.885, .652, 6], [.804, .657, 4]], '#527d87', 4.7);
+-        d.line([[.872, .6, 29], [.885, .652, 27], [.885, .652, 7], [.804, .657, 5]], '#c6e8e5', 2.3);
+-      }]
+-    ]);
+-    d.line([[.374, .398, 51], [.519, .363, 51], [.581, .363, 37], [.635, .353, 30]], '#4d8b9a', 5.8);
+-    d.line([[.374, .398, 52], [.519, .363, 52], [.581, .363, 38], [.635, .353, 31]], '#b9e4e3', 2.9);
++  const waterConcrete=['#e3e9df','#83918b','#b6c4ba'];
++  const waterMetal=['#a3c6cd','#4f7884','#729da8'];
++  function waterYard(d){
++    d.lot('#9fb4a0','#708c7b');d.rect(.061,.067,.937,.933,'#c5d1c7');
++    for(const u of [.175,.395,.615,.835])d.line([[u,.073],[u,.928]],'#aabcb2',.7);
++    for(const v of [.20,.42,.64,.86])d.line([[.072,v],[.929,v]],'#aabcb2',.7);
++    d.gate(.788,.33,'#dce2d5');
++    for(const v of [.881,.916])d.line([[.378,v],[.623,v]],'#e4c16a',1.1);
++  }
++  function pumpHouse(d,u,v,w,n,h){
++    const ex=u+w,ey=v+n;
++    d.box(u,v,ex,ey,0,h,waterConcrete);
++    const front=d.frontFacing([ex,ey],[u,ey]),back=d.frontFacing([u,v],[ex,v]);
++    if(front||back){
++      const y=front?ey+.002:v-.002;
++      d.face(u+w*.32,u+w*.57,y,1,h*.72,'#547680');
++      d.face(u+w*.35,u+w*.54,y+.001,h*.39,h*.65,'#abc1c0');
++      for(let i=0;i<4;i++)d.line([[u+w*.70,y,h*.4+i*.85],[ex-.012,y,h*.4+i*.85]],'#7f9496',.62);
++    }
++    d.box(u-.012,v-.011,ex+.012,ey+.011,h-1,h+3,['#bdd3d6','#65848b','#86a4a6']);
++    d.box(u+w*.54,v+n*.21,ex-.02,v+n*.5,h+3,h+6,steel);
++  }
++  function utilityPipe(d,points){
++    d.line(points,'#4c7480',4.45);d.line(points,'#b0d3d7',2.22);
++  }
++  function grate(d,u,v,w,n,h){
++    d.rect(u,v,u+w,v+n,'#98aca9',h);
++    for(let x=u+.016;x<u+w;x+=.023)d.line([[x,v+.011,h+.12],[x,v+n-.01,h+.12]],'#59777a',.72);
++  }
++  function waterReuse(d){
++    waterYard(d);
++    utilityPipe(d,[[.274,.405,2],[.274,.601,2],[.681,.601,2],[.681,.405,2]]);
++    const vessels=[.274,.681].map((u,i)=>[u,.362,()=>{
++      const v=.362,r=.173;
++      d.cylinder(u,v,r+.012,r+.012,0,5,waterConcrete);
++      d.cylinder(u,v,r,r,5,14,waterConcrete);
++      d.oval(u,v,r-.019,r-.019,i?'#539a9c':'#40898d',14.12);
++      d.line(ellipse(u,v,r-.032,r-.032,14.24),'#96c8c6',.92,true);
++      d.cylinder(u,v,.026,.026,14,19,steel);
++      d.line([[u-r+.009,v,16],[u+r-.01,v,16]],'#dce7e2',1.65);
++      for(const x of [.044,.09,.13])d.line([[u+x,v-.024,16],[u+x,v+.024,16]],'#9db5b5',.74);
++    }]);
++    d.features(vessels.concat([[.735,.757,()=>pumpHouse(d,.626,.651,.231,.167,19)]]));
++    grate(d,.164,.689,.348,.073,1);
++  }
++  function purification(d){
++    waterYard(d);
++    const filtration=()=>{
++      d.box(.086,.139,.669,.624,0,14,waterConcrete);
++      for(const [x,tint] of [[.13,'#6c9da7'],[.31,'#83b2b7'],[.49,'#a0c8c9']]){
++        d.rect(x,.18,x+.139,.567,tint,14.18);
++        d.line([[x+.01,.197,14.3],[x+.126,.197,14.3]],'#c5e6e0',.92);
++        for(const v of [.28,.37,.46])d.line([[x+.02,v,14.3],[x+.121,v,14.3]],'#8baeb2',.6);
++      }
++      grate(d,.09,.581,.575,.041,14.3);
++      d.line([[.11,.629,21],[.648,.629,21]],'#678d93',1.12);
++      for(const x of [.11,.244,.38,.52,.648])d.line([[x,.629,14],[x,.629,21]],'#678d93',.8);
++    };
++    d.features([[.38,.38,filtration],[.793,.42,()=>pumpHouse(d,.71,.217,.186,.379,23)],
++      [.34,.766,()=>{
++        utilityPipe(d,[[.19,.705,6],[.19,.789,6],[.581,.789,6],[.581,.707,6]]);
++        for(const x of [.211,.488])d.box(x,.754,x+.08,.82,1,10,waterMetal);
++      }]]);
++  }
++  function rainwater(d){
++    waterYard(d);grate(d,.10,.766,.333,.084,1);
++    const tanks=[.28,.683].map((u,i)=>[u,.39,()=>{
++      const v=.39,r=.151,h=i?45:37;
++      d.cylinder(u,v,r+.015,r+.015,0,4,waterConcrete);
++      d.cylinder(u,v,r,r,4,h,waterMetal);
++      for(const z of [10,21,30])d.cylinder(u,v,r+.002,r+.002,z,z+1.2,[null,'#4a6f79','#96bac1']);
++      d.cylinder(u,v,r+.010,r+.010,h-1,h+2,['#bad5d5','#607f8a','#8caeb4']);
++      d.oval(u,v,r-.019,r-.019,'#89afb6',h+2.13);
++      d.cylinder(u,v,.031,.031,h+2,h+6,steel);
++      d.line(ellipse(u,v,r*.75,r*.75,h+2.28),'#c0dbdc',.89,true);
++    }]);
++    d.features(tanks.concat([[.71,.753,()=>pumpHouse(d,.59,.656,.241,.165,18)]]));
++    utilityPipe(d,[[.28,.523,12],[.28,.632,11],[.47,.632,11],[.47,.767,11],[.535,.767,4]]);
++    utilityPipe(d,[[.683,.523,16],[.683,.615,14],[.515,.615,14],[.515,.69,6],[.59,.69,6]]);
+   }
+-
+   function sportsPark(d) {
+     d.lot('#afc78c', '#7f9c6a');
+     d.gate(.71, .113, '#e2d4b4');
+@@ -288,55 +348,6 @@
+     d.bench(.767, .854, .13);
+   }
+ 
+-  function communityCenter(d) {
+-    const walls = ['#e5d8bc', '#aea18e', '#c6b8a0'];
+-    const roof = ['#be715a', '#935440', '#a86048'];
+-    const glass = '#557d84';
+-    d.lot('#b9c5a1', '#8c9e7d');
+-    d.rect(.103, .103, .895, .876, '#d9cfb7');
+-    d.gate(.795, .204, '#e8dcc5');
+-    d.rect(.15, .174, .854, .685, shade);
+-    const front = d.frontFacing([.82, .621], [.177, .621]);
+-    function porch() {
+-      d.box(.426, .712, .450, .735, 0, 29, board);
+-      d.box(.557, .712, .580, .735, 0, 29, board);
+-      d.box(.405, .601, .601, .750, 29, 34, ['#f2c581', '#a77657', '#c69367']);
+-    }
+-    d.features([
+-      [.50, .413, () => {
+-        if (!front) porch();
+-        d.box(.143, .168, .856, .659, 0, 5, steel);
+-        d.box(.177, .204, .820, .621, 4, 43, walls);
+-        if (front) {
+-          d.face(.218, .396, .623, 13, 33, glass);
+-          d.face(.218, .395, .624, 28, 32, '#8fb5b0');
+-          d.face(.304, .315, .625, 13, 33, '#e3d2ae');
+-          d.face(.436, .570, .623, 4, 33, '#3c656d');
+-          d.face(.454, .550, .624, 10, 31, '#8fb5b0');
+-          d.face(.496, .511, .627, 4, 32, '#e3d2ae');
+-          d.face(.614, .791, .623, 13, 33, glass);
+-          d.face(.615, .789, .624, 28, 32, '#8fb5b0');
+-          d.face(.700, .710, .625, 13, 33, '#e3d2ae');
+-        } else {
+-          d.face(.257, .453, .202, 17, 33, glass);
+-          d.face(.540, .736, .202, 17, 33, glass);
+-          d.face(.257, .453, .201, 29, 33, '#8fb5b0');
+-          d.face(.540, .736, .201, 29, 33, '#8fb5b0');
+-        }
+-        for (const x of [.177, .82]) {
+-          const edge = x < .5 ? [[x, .621], [x, .204]] : [[x, .204], [x, .621]];
+-          if (d.frontFacing(...edge)) d.fill([[x, .265, 13], [x, .51, 13], [x, .51, 32], [x, .265, 32]], glass);
+-        }
+-        d.box(.139, .175, .865, .65, 39, 47, roof);
+-        d.box(.219, .225, .786, .535, 47, 57, ['#cf8b6a', '#9e5e4b', '#b9765b']);
+-        for (const u of [.281, .364, .447, .53, .613, .696]) d.line([[u, .233, 57], [u, .523, 57]], '#e4a383', 1.5);
+-        if (front) porch();
+-      }],
+-      [.256, .789, () => d.bench(.16, .763, .194)],
+-      [.742, .789, () => d.bench(.646, .763, .194)]
+-    ]);
+-  }
+-
+   function plaza(d) {
+     d.lot(stone, '#a49c82');
+     d.rect(.096, .101, .904, .902, '#e5dac1');
+@@ -435,6 +446,10 @@
+         }
+         d.face(.113,.87,.642,43,48,'#536e77');
+         for(let i=0;i<10;i++)d.face(.13+i*.072,.18+i*.072,.645,43.5,47,'#99bec0');
++        d.textureFront(.09,.91,.652,5,50);
++        for(const u of [.133,.39,.658,.875]){
++          d.box(u,.663,u+.017,.685,0,9,['#edc760','#b38b3e','#ca9c48']);
++        }
+       }
+       for(const u of [.09,.91]){
+         const edge=u<.5?[[u,.638],[u,.12]]:[[u,.12],[u,.638]];
+@@ -475,6 +490,10 @@
+       for (const u of [.21,.40,.58,.77]) {
+         d.line([[u,.57,10],[u,.57,33]],'#597b80',1);
+       }
++      for(const u of [.207,.752]){
++        d.fill([[u,.56,9],[u,.75,9],[u,.75,32],[u,.56,32]],'rgba(166,207,203,.47)');
++        d.line([[u,.75,9],[u,.75,32]],'#8ca9a5',.9);
++      }
+       d.box(.27,.63,.53,.71,4,9,steel);
+       d.box(.25,.62,.56,.73,9,11,['#bc916c','#7c6551','#d6b497']);
+       for (const u of [.20,.76]) for (const v of [.54,.79]) d.box(u,v,u+.025,v+.025,4,34,steel);
+@@ -486,7 +505,10 @@
+     const sign = () => {
+       d.box(.084,.72,.104,.75,4,37,steel);
+       d.box(.05,.717,.15,.755,28,40,['#26766b','#286158','#54a094']);
+-      for (const h of [32,35,37]) d.line([[.066,.756,h],[.134,.756,h]],'#dceadf',.75);
++      d.face(.057,.149,.756,29,37,'#102e36');
++      for(const [h,color] of [[31,'#d1b66f'],[33,'#e9c96f'],[35,'#c5dfd7']]){
++        d.line([[.066,.758,h],[.133,.758,h]],color,.66);
++      }
+     };
+     d.features([[.49,.67,shelter],[.10,.73,sign],[.87,.72,()=>{
+       d.box(.84,.69,.90,.76,4,20,steel);
+@@ -494,20 +516,165 @@
+       d.face(.85,.89,.761,9,12,'#e6b980');
+     }]]);
+   }
++  // Rectangular buildings share the same front, rear and side projection.
++  function windows(d,a,b,count,floors,low,step,tint='#7fa6ac'){
++    if(!d.frontFacing(a,b))return;
++    const pt=(t,h)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,h];
++    const panel=(l,r,h0,h1,color)=>d.fill([pt(l,h0),pt(r,h0),pt(r,h1),pt(l,h1)],color);
++    for(let f=0;f<floors;f++){
++      const h=low+f*step;
++      for(let i=0;i<count;i++){
++        const l=(i+.19)/count,r=(i+.82)/count,m=(l+r)/2;
++        panel(l,r,h,h+step*.65,'#395760');
++        panel(l+.009,r-.009,h+1,h+step*.58,tint);
++        panel(l+.012,r-.012,h+step*.47,h+step*.56,'#a9c8c6');
++        d.line([pt(m,h+.7),pt(m,h+step*.58)],'#d2dfd9',.65);
++        d.line([pt(l-.007,h-.60),pt(r+.007,h-.60)],'#a0aaa2',.88);
++      }
++    }
++  }
++  function civicBlock(d,u0,v0,u1,v1,bottom,top,colors,floors,low,step,rows,sides,tint){
++    d.box(u0,v0,u1,v1,bottom,top,colors);
++    windows(d,[u0,v0],[u1,v0],rows,floors,low,step,tint);
++    windows(d,[u1,v0],[u1,v1],sides,floors,low,step,tint);
++    windows(d,[u1,v1],[u0,v1],rows,floors,low,step,tint);
++    windows(d,[u0,v1],[u0,v0],sides,floors,low,step,tint);
++  }
++  function panelBank(d,u,v,w,depth,h){
++    d.rect(u,v,u+w,v+depth,'#3f5c74',h);
++    for(let i=1;i<6;i++)d.line([[u+w*i/6,v,h],[u+w*i/6,v+depth,h]],'#9eb2bb',.55);
++    d.line([[u,v+depth*.5,h],[u+w,v+depth*.5,h]],'#9eb2bb',.55);
++    d.line([[u,v,h],[u+w,v,h],[u+w,v+depth,h],[u,v+depth,h]],'#dbe4df',.67,true);
++  }
++  function alignedSchool(d){
++    const limestone=['#eae3d3','#b39d88','#d1c0a8'];
++    const brick=['#d5b5a1','#a67664','#ba8e74'];
++    d.lot('#9bb184','#768f6e');
++    d.rect(.07,.52,.625,.928,'#bd8268');d.rect(.103,.559,.592,.892,'#77a186');
++    d.line([[.135,.584],[.558,.584],[.558,.869],[.135,.869]],'#eff2df',1.25,true);
++    d.line([[.347,.584],[.347,.869]],'#edf1e5',.97);
++    d.line(ellipse(.347,.726,.065,.043),'#e3eddf',.84,true);
++    for(const x of [.135,.558])d.line([[x,.677],[x+(x<.3?.059:-.059),.677],[x+(x<.3?.059:-.059),.776],[x,.776]],'#edf1e5',.86);
++    d.rect(.631,.496,.726,.943,'#dbd6c4');d.gate(.919,.134,'#dfd8c4',.681);
++    d.features([[.5,.31,()=>{
++      civicBlock(d,.08,.104,.918,.453,0,56,brick,3,12,13,6,2);
++      d.box(.066,.089,.933,.470,52,60,limestone);
++      panelBank(d,.173,.166,.446,.159,60.12);
++      d.box(.732,.166,.844,.309,60,65,['#d4d9cd','#87958b','#b3bdb0']);
++      if(d.frontFacing([.918,.453],[.08,.453])){
++        d.face(.606,.752,.456,2,16,'#375760');
++        d.face(.618,.742,.458,5,15,'#88b4b2');
++        d.line([[.680,.46,3],[.680,.46,15]],'#d4e0da',.8);
++        d.box(.578,.452,.779,.517,16,20,['#d3ded5','#748777','#b0c2ae']);
++      }
++    }],[.814,.597,()=>{
++      civicBlock(d,.731,.491,.916,.73,0,25,limestone,1,8,12,2,2);
++      d.box(.714,.48,.936,.748,23,30,['#c39b73','#88664e','#ad8563']);
++    }],[.87,.85,()=>tree(d,.87,.86,17,'#7b9b6e')],[.093,.46,()=>tree(d,.095,.46,15,'#86a870')]]);
++  }
++
++  function residentOffice(d){
++    d.lot('#a8b99b','#7c9482');d.rect(.09,.11,.913,.912,'#dad4c1');
++    d.gate(.855,.224,'#dad4c1');
++    for(const u of [.17,.29,.41,.53,.65,.77,.88])d.line([[u,.665],[u,.885]],'#bdb6a6',.62);
++    for(const v of [.718,.779,.84])d.line([[.111,v],[.888,v]],'#bdb6a6',.62);
++    d.features([[.5,.38,()=>{
++      const limestone=['#e9e3d7','#a5a69d','#cbc9bd'];
++      d.box(.109,.151,.891,.656,0,4,['#bfc7bd','#848e86','#a6b0a3']);
++      civicBlock(d,.14,.182,.858,.617,4,46,limestone,2,16,12,4,2,'#7ea4ad');
++      d.box(.123,.17,.874,.634,44,50,['#c98d74','#9b6f5f','#b87e64']);
++      panelBank(d,.22,.229,.423,.22,50.1);
++      d.box(.705,.266,.807,.392,50,54,['#d5d8d3','#84918a','#b5bdb3']);
++      if(d.frontFacing([.858,.617],[.14,.617])){
++        d.face(.327,.674,.618,4,16,'#477281');
++        d.face(.357,.648,.620,6,15,'#87b1af');
++        for(const u of [.426,.505,.582])d.line([[u,.623,4],[u,.623,15]],'#dce2d8',.87);
++        d.box(.31,.618,.701,.779,16,21,['#d6e1d9','#83978c','#abbcaf']);
++        for(const u of [.323,.672])d.box(u,.75,u+.021,.773,2,16,['#e2e8dc','#798a80','#9bafa3']);
++        d.box(.358,.649,.656,.74,0,3,['#e5ddcd','#aea997','#ccc1ad']);
++        d.line([[.355,.751],[.637,.66]],'#857f74',1.33);
++      }
++    }],[.18,.79,()=>d.bench(.111,.756,.151)],[.82,.79,()=>d.bench(.73,.756,.151)],
++    [.904,.865,()=>tree(d,.904,.865,18,'#759868')]]);
++  }
++
++  function closedRepair(d){
++    d.lot('#a7b5a5','#829486');d.rect(.077,.11,.921,.921,'#bfc7ba');
++    d.gate(.831,.38,'#cdd4c4');
++    for(const u of [.16,.29,.71,.84])d.line([[u,.716],[u,.887]],'#dabc65',1.05);
++    const cladding=['#c8c5b8','#807966','#aaa38f'];
++    const a=.117,b=.148,c=.882,e=.678;
++    civicBlock(d,a,b,c,e,0,38,cladding,1,18,9,4,2,'#829491');
++    if(d.frontFacing([c,e],[a,e])){
++      const v=e+.002;
++      d.face(.205,.58,v,2,28,'#5c6767');
++      for(let h=5;h<27;h+=2)d.line([[.211,v+.002,h],[.573,v+.002,h]],'#87918c',.82);
++      d.face(.679,.795,v,2,23,'#596e70');
++      d.face(.702,.770,v+.002,13,21,'#a5b7b4');
++      d.textureFront(a,c,v+.006,1,36);
++      d.box(.186,.673,.809,.729,28,33,['#656d67','#414d49','#55625b']);
++    }
++    d.box(.103,.131,.895,.695,36,43,['#738685','#506566','#617877']);
++    panelBank(d,.192,.240,.387,.268,43.1);
++    d.box(.68,.248,.774,.375,43,48,['#c4cfca','#7e8984','#9daaa3']);
++    for(const u of [.173,.616])d.box(u,.734,u+.032,.761,0,7,['#e2bd64','#9c743c','#c39c53']);
++  }
++
++  function smartGreenhouse(d){
++    d.lot('#a0b783','#75966f');d.rect(.077,.096,.924,.909,'#c2c8aa');d.gate(.842,.21,'#ded6bc');
++    const frame='#708b85',light='#dce7d8',base=['#d4dccd','#7e9287','#9eb1a5'];
++    const u0=.12,u1=.88,v0=.14,v1=.825,ridge=.482,wall=28,high=48;
++    d.box(u0,v0,u1,v1,0,3,base);
++    for(const u of [.198,.319,.441,.563,.685,.807]){
++      d.rect(u-.049,.203,u+.048,.758,'#60855b',3.1);
++      for(let i=0;i<8;i++){const v=.221+i*.067;d.oval(u,v,.032,.023,['#93b876','#64975a','#81a965'][i%3],3.5);}
++    }
++    d.rect(.45,.164,.55,.805,'#cdd1b8',3.6);
++    const A=[u0,v0],B=[u1,v0],C=[u1,v1],E=[u0,v1];
++    for(const [a,b] of [[A,B],[B,C],[C,E],[E,A]]){
++      if(!d.frontFacing(a,b))continue;
++      d.fill([[...a,3],[...b,3],[...b,wall],[...a,wall]],'rgba(156,196,186,.49)');
++      for(let i=0;i<=6;i++){
++        const t=i/6,u=a[0]+(b[0]-a[0])*t,v=a[1]+(b[1]-a[1])*t;
++        d.line([[u,v,3],[u,v,wall]],frame,1.12);
++      }
++      d.line([[...a,12],[...b,12]],'rgba(231,247,225,.65)',.8);
++    }
++    if(d.frontFacing([u1,v1],[u0,v1])){
++      d.face(.462,.541,v1+.002,3,25,'#75a6a0');
++      d.line([[.501,v1+.004,3],[.501,v1+.004,25]],light,.93);
++    }
++    for(const u of [u0,u1]){
++      const a=u===u0?[u,v1]:[u,v0],b=u===u0?[u,v0]:[u,v1];
++      if(d.frontFacing(a,b)){
++        d.fill([[...a,wall],[...b,wall],[u,ridge,high]],'rgba(138,181,175,.52)');
++        d.line([[u,v0,wall],[u,ridge,high],[u,v1,wall]],frame,1.68);
++      }
++    }
++    d.roofFace([[u0,v0,wall],[u1,v0,wall],[u1,ridge,high],[u0,ridge,high]],'rgba(172,209,199,.77)');
++    d.roofFace([[u0,ridge,high],[u1,ridge,high],[u1,v1,wall],[u0,v1,wall]],'rgba(140,184,176,.72)');
++    for(const v of [v0,v1])d.line([[u0,v,wall],[u1,v,wall]],frame,1.55);
++    for(let i=0;i<=8;i++){
++      const u=u0+(u1-u0)*i/8;
++      d.line([[u,v0,wall],[u,ridge,high],[u,v1,wall]],i%2?light:frame,1.04);
++    }
++    d.line([[u0,ridge,high],[u1,ridge,high]],'#c3ddd1',1.7);
++  }
++
+   const designs = new Map([
+     ['eco_tramstop', tramStop], ['eco_park', ecologyPark], ['eco_lakepark', lakePark], ['eco_recycler', recycler],
+     ['eco_camp', campsite], ['eco_evcharge', evStation], ['eco_h2charge', hydrogenStation],
+-    ['eco_rain', rainwater], ['eco_sportspark', sportsPark], ['eco_resident', communityCenter], ['eco_plaza', plaza]
++    ['eco_rain',rainwater], ['eco_water',waterReuse], ['eco_purifier',purification], ['eco_sportspark',sportsPark], ['eco_resident',residentOffice], ['eco_plaza',plaza], ['eco_school',alignedSchool], ['eco_repair',closedRepair], ['eco_smartfarm',smartGreenhouse]
+   ]);
+ 
+-  function draw(type, { ctx, at, scale = 1, entrance = .5 }) {
++  function draw(type, { ctx, at, scale = 1, entrance = .5, facadeTexture }) {
+     const paint = designs.get(type);
+     if (!paint) return false;
+     ctx.save();
+     try {
+       ctx.lineJoin = 'round';
+       ctx.lineCap = 'round';
+-      paint(drawing(ctx, at, scale, entrance));
++      paint(drawing(ctx, at, scale, entrance, facadeTexture));
+     } finally {
+       ctx.restore();
+     }
+diff --git a/eco-traffic.js b/eco-traffic.js
+index ef5d807..7bc79bd 100644
+--- a/eco-traffic.js
++++ b/eco-traffic.js
+@@ -10,6 +10,10 @@
+   var KINDS = ['walk', 'bike', 'car', 'bus', 'tram'];
+   var LIMITS = { walk: 20, bike: 10, car: 36, bus: 18, tram: 6 };
+   var SPEEDS = { walk: 0.55, bike: 1.05, car: 1.35, bus: 0.8, tram: 0.66 };
++  const TRAM_LANE=.145, ROAD_LANE=.16;
++  const motor=kind=>kind==='car'||kind==='bus'||kind==='tram';
++  const roadVehicle=kind=>kind==='car'||kind==='bus';
++  const wrap=(p,n)=>((p%n)+n)%n;
+   function key(r, c) { return r + ',' + c; }
+   function cell(k) { var p = k.split(','); return { r: +p[0], c: +p[1] }; }
+   function terrain(env, r, c) { return env && typeof env.terrain === 'function' ? env.terrain(r, c) : null; }
+@@ -149,7 +153,8 @@
+     var z = typeof scale === 'function' ? scale() : 1;
+     z = Number.isFinite(z) && z > 0 ? z : 1;
+     // Build the gauge and the joins on the map grid, before applying the view transform.
+-    const gap=.074,reach=.147,project=p=>point(p.y,p.x);
++    const gauge=.057,reach=.098,tracks=[-TRAM_LANE,TRAM_LANE],project=p=>point(p.y,p.x);
++    const railsAt=tracks.flatMap(center=>[center-gauge,center+gauge]);
+     const centers=new Map(),paved=[],loose=[],ties=[],rails=[],buffers=[];
+     tiles.forEach(function (k) {
+       var p = cell(k);
+@@ -169,20 +174,20 @@
+       arms = arms.filter(function (arm) { return arm.length > 0; });
+       var straight = arms.length === 2 && arms[0].x * arms[1].x + arms[0].y * arms[1].y < -.999;
+       arms.forEach(function (arm) {
+-        if (arms.length > 1 && !straight) arm.inset = Math.min(.17,arm.length*.62);
++        if (arms.length > 1 && !straight) arm.inset = Math.min(.25,arm.length*.63);
+         beds.push([trackPoint(arm, arm.inset, 0), trackPoint(arm, arm.length, 0)]);
+-        [-gap, gap].forEach(function (offset) {
++        railsAt.forEach(function (offset) {
+           rails.push([trackPoint(arm, arm.inset, offset), trackPoint(arm, arm.length, offset)]);
+         });
+         var run = arm.length - arm.inset;
+         const count=Math.max(1,Math.round(run/.17));
+         if(!shared)for(let i=0;i<count;i++){
+           const d=arm.inset+run*(i+.5)/count;
+-          ties.push([trackPoint(arm,d,-reach),trackPoint(arm,d,reach)]);
++          for(const center of tracks)ties.push([trackPoint(arm,d,center-reach),trackPoint(arm,d,center+reach)]);
+         }
+         if (isolated || arms.length === 1) {
+           var end = isolated ? arm.length : 0;
+-          buffers.push([trackPoint(arm, end, -gap), trackPoint(arm, end, gap)]);
++          for(const center of tracks)buffers.push([trackPoint(arm,end,center-gauge),trackPoint(arm,end,center+gauge)]);
+         }
+       });
+       arms.forEach(function (a, i) {
+@@ -190,10 +195,12 @@
+         for (var j = i + 1; j < arms.length; j++) {
+           var b = arms[j], bed = joinTracks(a, b, 0);
+           beds.push(bed);
+-          rails.push(joinTracks(a, b, -gap), joinTracks(a, b, gap));
++          for(const offset of railsAt)rails.push(joinTracks(a,b,offset));
+           if (!shared && arms.length === 2 && bed[2]) {
+-            var inner = joinTracks(a, b, -reach), outer = joinTracks(a, b, reach);
+-            [.24, .5, .76].forEach(function (t) { ties.push([pointOnBend(inner, t), pointOnBend(outer, t)]); });
++            for(const center of tracks){
++              const inner=joinTracks(a,b,center-reach),outer=joinTracks(a,b,center+reach);
++              for(const t of [.24,.5,.76])ties.push([pointOnBend(inner,t),pointOnBend(outer,t)]);
++            }
+           }
+         }
+       });
+@@ -202,10 +209,10 @@
+     ctx.setLineDash([]);
+     ctx.lineCap = 'round';
+     ctx.lineJoin = 'round';
+-    trackStroke(ctx,loose,'#909586',23*z,0,project);
+-    trackStroke(ctx,loose,'#bcb8a8',20*z,0,project);
+-    trackStroke(ctx,paved,'#5c6868',20*z,0,project);
+-    trackStroke(ctx,paved,'#7a8581',15*z,0,project);
++    trackStroke(ctx,loose,'#909586',35*z,0,project);
++    trackStroke(ctx,loose,'#bcb8a8',31*z,0,project);
++    trackStroke(ctx,paved,'#5c6868',33*z,0,project);
++    trackStroke(ctx,paved,'#7a8581',29*z,0,project);
+     trackStroke(ctx,ties,'#87796c',2.05*z,0,project);
+     trackStroke(ctx,rails,'#37474d',2.9*z,0,project);
+     trackStroke(ctx,rails,'#e1e8e5',.95*z,.45*z,project);
+@@ -391,15 +398,19 @@
+   }
+ 
+   // Ease the grid corners near a connected neighboring tile, matching the curved rail joints.
+-  function follow(points,pos){
++  function follow(points,pos,lane=0){
+     const edges=points.length-1, index=Math.floor(pos),t=pos-index;
+     const a=points[index],b=points[index+1]||a;
+-    const dr=b.r-a.r,dc=b.c-a.c, l=.17;
++    const dr=b.r-a.r,dc=b.c-a.c, l=Math.abs(lane)===TRAM_LANE?.25:.17;
+     function turn(prev,mid,next,u){
+       const ir=mid.r-prev.r,ic=mid.c-prev.c,or=next.r-mid.r,oc=next.c-mid.c;
+       if(ir*or+ic*oc!==0 || !(ir||ic) || !(or||oc))return null;
+       const v=1-u;
+-      return {r:mid.r+.5+l*(u*u*or-v*v*ir),c:mid.c+.5+l*(u*u*oc-v*v*ic),dr:v*ir+u*or,dc:v*ic+u*oc};
++      const ar=mid.r+.5-l*ir+ic*lane,ac=mid.c+.5-l*ic-ir*lane;
++      const br=mid.r+.5+l*or+oc*lane,bc=mid.c+.5+l*oc-or*lane;
++      const cr=mid.r+.5+(ic+oc)*lane,cc=mid.c+.5-(ir+or)*lane;
++      return {r:v*v*ar+2*v*u*cr+u*u*br,c:v*v*ac+2*v*u*cc+u*u*bc,
++        dr:v*(cr-ar)+u*(br-cr),dc:v*(cc-ac)+u*(bc-cc)};
+     }
+     if(edges>2&&t<l){
+       const eased=turn(points[(index+edges-1)%edges],a,b,(t+l)/(2*l));
+@@ -409,7 +420,7 @@
+       const eased=turn(a,b,points[(index+2)%edges],(t-1+l)/(2*l));
+       if(eased)return eased;
+     }
+-    return {r:a.r+.5+dr*t,c:a.c+.5+dc*t,dr,dc};
++    return {r:a.r+.5+dr*t+dc*lane,c:a.c+.5+dc*t-dr*lane,dr,dc};
+   }
+ 
+   function tramTimeline(route) {
+@@ -426,7 +437,7 @@
+   }
+   function tramPosition(timeline, time, offset) {
+     const { waits, ends, elapsed, ride } = timeline;
+-    const clock = (time + offset * elapsed) % elapsed;
++    const clock=wrap(time+offset*elapsed,elapsed);
+     let lo = 0, hi = ends.length - 1;
+     while (lo < hi) {
+       const mid = (lo + hi) >>> 1;
+@@ -436,6 +447,22 @@
+     const depart = (lo ? ends[lo-1] : 0) + waits[lo];
+     return lo + Math.max(0, (clock - depart) / ride);
+   }
++  function drive(actor,time,signals,lights){
++    const edges=actor.points.length-1,dir=actor.direction;
++    if(!Number.isFinite(actor.progress))actor.progress=edges*actor.offset;
++    const dt=Number.isFinite(actor.lastTime)?Math.max(0,Math.min(.22,time-actor.lastTime)):0;
++    actor.lastTime=time;
++    let step=dt*SPEEDS[actor.kind];
++    const p=actor.progress, edge=dir>0?Math.floor(p)+1:Math.ceil(p)-1;
++    const next=actor.points[wrap(edge,edges)],prior=actor.points[wrap(edge-dir,edges)];
++    const signal=signals?.get(key(next.r,next.c)),distance=Math.abs(edge-p);
++    const stop=actor.kind==='bus'?.54:.44;
++    if(signal&&distance>=stop-1e-8&&lights.phase(signal,next.r!==prior.r?'r':'c',time)!=='green'){
++      step=Math.max(0,Math.min(step,distance-stop));
++    }
++    actor.progress=wrap(p+dir*step,edges);
++    return actor.progress;
++  }
+   function create(options) {
+     options = options || {};
+     var ctx = options.ctx, cacheRevision, cacheState, cacheStamp, cached = false, actors = [], routesByKind = {}, buildCount = 0;
+@@ -458,14 +485,22 @@
+         var routes = routesByKind[kind] || [], slots = routes.map(function (route) { return { route: route, count: 0 }; });
+         // Keep at least one actor on each component when the population allows;
+         // then favor longer connected routes without changing the population cap.
+-        var limit = kind === 'tram' ? Math.min(slots.length, LIMITS.tram) : targets[kind];
++        const twoWay=motor(kind);
++        const limit=kind==='tram'?Math.min(slots.length,LIMITS.tram):twoWay?Math.min(Math.floor(LIMITS[kind]/2),Math.ceil(targets[kind]/2)):targets[kind];
+         for (var used = 0; used < limit && slots.length; used++) {
+           var next = slots.reduce(function (best, slot) { return slot.count / (slot.route.points.length - 1) < best.count / (best.route.points.length - 1) ? slot : best; }, slots[0]);
+           next.count++;
+         }
+         slots.forEach(function (slot) {
+           const timetable = kind === 'tram' ? tramTimeline(slot.route) : null;
+-          for (var i = 0; i < slot.count; i++) actors.push({ kind: kind, points: slot.route.points, timetable, offset: i / slot.count, index: actors.length });
++          for(let i=0;i<slot.count;i++){
++            const offset=(i+.21)/slot.count;
++            // The closed road trace covers every edge in both directions.
++            // A half-cycle separation places the pair on opposite legs of a straight route.
++            for(let member=0;member<(twoWay?2:1);member++){
++              actors.push({kind,points:slot.route.points,timetable,direction:1,offset:wrap(offset+member*.5,1),index:actors.length});
++            }
++          }
+         });
+       });
+     }
+@@ -490,15 +525,21 @@
+       var still = !!(media && media.matches), time = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+       if (still) time = 0;
+       var z = typeof options.scale === 'function' ? options.scale() : 1;
+-      z = Number.isFinite(z) && z > 0 ? Math.max(0.45, Math.min(2.2, z)) : 1;
+-      var samples = actors.map(function (actor) {
+-        var edges = actor.points.length - 1, pos = actor.timetable ? tramPosition(actor.timetable,time,actor.offset) : edges ? (time * SPEEDS[actor.kind] + actor.offset * edges) % edges : 0;
++      z = Number.isFinite(z) && z > 0 ? Math.min(2.2,z) : 1;
++      const lights=root?.EcoCitySignals,signals=lights?.plan(S,options.env,revision);
++      const samples=actors.map(actor=>{
++        const edges=actor.points.length-1,dir=actor.direction;
++        const pos=roadVehicle(actor.kind)?drive(actor,time,signals,lights):actor.timetable?tramPosition(actor.timetable,time*dir,actor.offset):
++          wrap(time*SPEEDS[actor.kind]*dir+actor.offset*edges,edges);
+         const i=Math.floor(pos),a=actor.points[i],b=actor.points[i+1]||a;
+-        const at=follow(actor.points,pos),p=options.point(at.r,at.c),q=options.point(at.r+at.dr,at.c+at.dc),s=options.point(at.r+at.dc,at.c-at.dr);
+-        return {actor,r:at.r,c:at.c,from:a,to:b,x:p.x,y:p.y,dx:q.x-p.x,dy:q.y-p.y,vx:s.x-p.x,vy:s.y-p.y,
++        const lane=actor.kind==='tram'?TRAM_LANE:roadVehicle(actor.kind)?ROAD_LANE:0;
++        const at=follow(actor.points,pos,lane*dir);
++        const dr=at.dr*dir,dc=at.dc*dir,p=options.point(at.r,at.c);
++        const q=options.point(at.r+dr,at.c+dc),s=options.point(at.r+dc,at.c-dr);
++        return {actor,r:at.r,c:at.c,from:dir>0?a:b,to:dir>0?b:a,x:p.x,y:p.y,dx:q.x-p.x,dy:q.y-p.y,vx:s.x-p.x,vy:s.y-p.y,
+           phase:still||!edges?0:time*(actor.kind==='walk'?7:9)+actor.index*2};
+       });
+-      lastSamples = samples.map(function (s) { return { kind: s.actor.kind, r: s.r, c: s.c, from: { r: s.from.r, c: s.from.c }, to: { r: s.to.r, c: s.to.c }, x: s.x, y: s.y }; });
++      lastSamples=samples.map(s=>({kind:s.actor.kind,direction:s.actor.direction,r:s.r,c:s.c,from:{r:s.from.r,c:s.from.c},to:{r:s.to.r,c:s.to.c},x:s.x,y:s.y}));
+       samples.sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+       samples.forEach(function (sample) {
+         var kind = sample.actor.kind, facing = sample.dx < 0 ? -1 : 1;
+diff --git a/eco-ui.js b/eco-ui.js
+index a6f33af..258b7c9 100644
+--- a/eco-ui.js
++++ b/eco-ui.js
+@@ -6,7 +6,7 @@
+   const many = (root, selector) => Array.from(root.querySelectorAll(selector));
+   const attr = value => esc(value);
+   const tutorial = [
+-    ["지도부터 설계하기", "왼쪽 메뉴의 기본 타일에서 하천을 그리고, 녹지 시설에서 나무를 심거나 도시 숲을 놓아 보세요. 하천과 다른 경로는 ‘구간 지우기’ 한 가지 도구로 함께 지울 수 있어요."],
++    ["지도부터 설계하기", "왼쪽 메뉴의 기본 타일에서 하천을 그리고, 녹지 시설에서 나무를 심거나 도시 숲을 놓아 보세요. 시설이나 타일을 지우려면 왼쪽의 ‘지우기’를 사용하세요."],
+     ["사람과 교통 연결하기", "집과 학교를 보행로로 연결해 보세요. 트램 선로를 두 칸 이상 이으면 트램이 달려요. 버스는 정류장과 도로 위 버스 노선이 모두 필요해요."],
+     ["전기·물·연료 공급하기", "시설을 선택하고 공급 시설을 연결하세요. 발전·물 관리 시설은 15타일 이내로 공급해요. 전기차 충전소는 태양광·풍력 발전소에서 전기를, 수소차 충전소는 수소 발전소에서 수소를 공급받으면 운영해요."],
+     ["주택을 패시브 하우스로 바꾸기", "단독 주택을 선택하고 ‘건물 보완’에서 태양광 설치와 단열 보강을 모두 적용하세요. 두 가지가 갖춰지면 패시브 하우스로 바뀌어요."],
+@@ -39,7 +39,8 @@
+     const eraseButton=document.createElement("button");
+     eraseButton.className="eco-erase-tool";
+     eraseButton.type="button";
+-    eraseButton.textContent="구간 지우기";
++    eraseButton.textContent="지우기";
++    eraseButton.title="시설과 타일 지우기";
+     eraseButton.setAttribute("aria-pressed","false");
+     cats.replaceChildren(categorySelect);
+     eraseButton.addEventListener("click",()=>{
+@@ -137,7 +138,22 @@
+     const ruleState = () => typeof api.ruleState === "function" ? api.ruleState() : api.rules && typeof api.rules.evaluate === "function" ? api.rules.evaluate(state(),env()) : {score:0,rate:0,title:"칭호 없음",operations:{},complaints:[],districts:[]};
+     const serviceRadius = source => typeof model.serviceRadius === "function" ? model.serviceRadius(source) : isPower(source) || isWater(source) ? 15 : 10;
+     const withinRange = (a,b) => !a || !b ? null : typeof model.withinServiceRange === "function" ? model.withinServiceRange(a,b) : Math.hypot(a.r + (a.n || 1) / 2 - b.r - (b.n || 1) / 2,a.c + (a.n || 1) / 2 - b.c - (b.n || 1) / 2) <= serviceRadius(a);
++    const facilityThumbs=new Map();
+     const image = d => {
++      // Use the same model in the palette, so legacy workshop cutaways don't show here either.
++      if(global.EcoCityArt?.projectedSites?.has(d.id)&&global.EcoCitySiteDesigns?.has(d.id)){
++        let src=facilityThumbs.get(d.id);
++        if(!src){
++          const cv=document.createElement('canvas');cv.width=144;cv.height=120;
++          const ctx=cv.getContext('2d');
++          if(ctx){
++            global.EcoCitySiteDesigns.draw(d.id,{ctx,scale:1,entrance:.5,
++              at:(u,v,h=0)=>({x:72+62*(v-u),y:33+31*(u+v)-.65*h})});
++            src=cv.toDataURL('image/png');facilityThumbs.set(d.id,src);
++          }
++        }
++        if(src)return '<img src="'+attr(src)+'" alt="" draggable="false">';
++      }
+       const photo=global.EcoCityArt?.photoArt?.[d.id]?.[0];
+       if (!photo && (!d.img || global.EcoCityArt?.drawnSites?.has(d.id))) return '<span class="eco-art-symbol" aria-hidden="true">' + esc(d.icon || "🏙️") + '</span>';
+       const src = photo ? 'assets/' + photo.file : /[/.]/.test(d.img) ? d.img : "assets/" + d.img + (/^eco_.+_v[23]$/.test(d.img) ? ".png" : /^eco_(water|recycler|share|solarfarm|windfarm|hydrogen|lakepark|bio|purifier|civic|office)$/.test(d.img) ? ".svg" : ".webp");
+@@ -197,7 +213,7 @@
+       renderedCategory=category;
+       if(focused)many(tray,"[data-eco-item]").find(el=>el.dataset.ecoItem===focused)?.focus({preventScroll:true});
+       tray.scrollTop=scrollTop;
+-      if(tool?.id==='eco_erase')status.textContent='경로 종류에 관계없이 지울 칸을 누르거나 끌어 주세요.';
++      if(tool?.id==='eco_erase')status.textContent='시설을 누르거나 지울 타일 위를 끌어 주세요. 기본 시청은 유지돼요.';
+       else if (category === "extras") status.textContent = item ? (isBuildingTarget(item) ? "선택한 건물 · " + label(item) + " · 태양광 설치 또는 단열 보강을 고르세요." : "태양광과 단열은 주택·생활·기반·생산 시설의 건물에 적용해요.") : "먼저 지도에서 보완할 건물을 선택하세요.";
+       else if (tool) status.textContent = ((catalog()[tool.id] || {}).label || "시설") + " · " + (erase ? "지울 구간을 지도에서 선택하세요." : ((catalog()[tool.id] || {}).kind === "building" ? "지도를 눌러 위치를 미리 확인하고 설치하세요." : "지도에서 구간을 이어 지정하세요."));
+       else status.textContent = "분류와 항목을 고르거나, 지도에서 시설을 선택하세요.";
+@@ -316,7 +332,7 @@
+     function conservationPanel() {
+       const conservation = (state().eco || {}).conservation || {};
+       const count = Object.keys(conservation.cells || {}).length;
+-      return '<div class="eco-panel-head"><h4>생태 보전 구역</h4><button type="button" data-eco-close aria-label="정보 창 닫기">×</button></div><p class="eco-help">기존 자연환경에서 보전할 범위를 지도에 지정해요. 현재 ' + count + '칸을 보전 구역으로 정했어요.</p><form data-eco-conservation><label>이곳을 보전하는 이유<textarea name="reason" rows="4" maxlength="1000" placeholder="이곳의 자연환경을 보전하려는 까닭은…">' + esc(conservationDraft ?? conservation.reason ?? '') + '</textarea></label><button type="submit" class="eco-primary">보전 이유 저장</button></form><p class="eco-help">범위를 수정하려면 왼쪽 메뉴의 ‘구간 지우기’를 켜고 지울 곳을 선택하세요.</p>';
++      return '<div class="eco-panel-head"><h4>생태 보전 구역</h4><button type="button" data-eco-close aria-label="정보 창 닫기">×</button></div><p class="eco-help">기존 자연환경에서 보전할 범위를 지도에 지정해요. 현재 ' + count + '칸을 보전 구역으로 정했어요.</p><form data-eco-conservation><label>이곳을 보전하는 이유<textarea name="reason" rows="4" maxlength="1000" placeholder="이곳의 자연환경을 보전하려는 까닭은…">' + esc(conservationDraft ?? conservation.reason ?? '') + '</textarea></label><button type="submit" class="eco-primary">보전 이유 저장</button></form><p class="eco-help">범위를 수정하려면 왼쪽 메뉴의 ‘지우기’를 켜고 지울 곳을 선택하세요.</p>';
+     }
+     function linkPanel(item, items) {
+       let html = "";
+diff --git a/eco-world.js b/eco-world.js
+index dc0211b..9d74732 100644
+--- a/eco-world.js
++++ b/eco-world.js
+@@ -34,6 +34,7 @@
+     var paths = S && S.eco && S.eco.paths || {}, k = key(r, c);
+     if (S && S.roads && S.roads[k]) return 'p';
+     if (paths.river && paths.river[k]) return 'w';
++    if (original==='p' && S?.eco?.clearedBaseRoads?.[k]) return 'g';
+     return /^[wfm]$/.test(original) ? 'g' : original;
+   }
+   function paintedMountains() { return []; }
+diff --git a/index.html b/index.html
+index db4c9c2..4d706f6 100644
+--- a/index.html
++++ b/index.html
+@@ -383,17 +383,19 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ <div class="veil" id="veil" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+ 
+ <script src="startup-map-b2b7225d1624.js"></script>
+-<script src="eco-model.js?v=city-landscape-2"></script>
+-<script src="eco-world.js?v=city-landscape-2"></script>
++<script src="eco-model.js?v=city-streets-1"></script>
++<script src="eco-world.js?v=city-streets-1"></script>
+ <script src="eco-runtime.js?v=20261211-2"></script>
+ <script src="eco-towns.js?v=city-expansion-1"></script>
+-<script src="eco-site-designs.js?v=city-landscape-2"></script>
+-<script src="eco-photo-assets.js?v=city-landscape-2"></script>
+-<script src="eco-art.js?v=city-landscape-2"></script>
+-<script src="eco-rules.js?v=city-access-1"></script>
+-<script src="eco-ui.js?v=city-landscape-2"></script>
+-<script src="eco-traffic.js?v=city-landscape-2"></script>
+-<script src="eco-adapter.js?v=city-landscape-2"></script>
++<script src="eco-site-designs.js?v=city-streets-1"></script>
++<script src="eco-photo-assets.js?v=city-streets-1"></script>
++<script src="eco-art.js?v=city-streets-1"></script>
++<script src="eco-riverpark.js?v=city-streets-1"></script>
++<script src="eco-rules.js?v=city-streets-1"></script>
++<script src="eco-ui.js?v=city-streets-1"></script>
++<script src="eco-signals.js?v=city-streets-1"></script>
++<script src="eco-traffic.js?v=city-streets-1"></script>
++<script src="eco-adapter.js?v=city-streets-1"></script>
+ <script src="eco-music.js?v=20261211-2"></script>
+ <script src="firebase-config.js?v=20261211-2"></script>
+ <script>
+@@ -3312,7 +3314,7 @@ function g4Road(r,c){if(!window.ecoProject&&inFolk(r,c)&&!(S.g4&&S.g4.o4&&S.g4.o
+   if(!u)seg([r+s,c+lo2],[r+s,c+hi2],CU,lw1);if(!d)seg([r+1-s,c+lo2],[r+1-s,c+hi2],CU,lw1);if(!l)seg([r+lo,c+s],[r+hi,c+s],CU,lw1);if(!rt)seg([r+lo,c+1-s],[r+hi,c+1-s],CU,lw1);
+   if(u&&l){seg([r,c+s],[r+s,c+s],CU,lw1);seg([r+s,c],[r+s,c+s],CU,lw1)}if(u&&rt){seg([r,c+1-s],[r+s,c+1-s],CU,lw1);seg([r+s,c+1-s],[r+s,c+1],CU,lw1)}
+   if(d&&l){seg([r+1-s,c+s],[r+1,c+s],CU,lw1);seg([r+1-s,c],[r+1-s,c+s],CU,lw1)}if(d&&rt){seg([r+1-s,c+1-s],[r+1,c+1-s],CU,lw1);seg([r+1-s,c+1-s],[r+1-s,c+1],CU,lw1)}
+-  if(n>=3){const W="rgba(255,255,255,.85)";for(let k=0;k<5;k++){const a=.2+k*.125,b=a+.07;
++  if(n>=3){if(window.ecoProject&&window.EcoCitySignals){ctx.restore();return;}const W="rgba(255,255,255,.85)";for(let k=0;k<5;k++){const a=.2+k*.125,b=a+.07;
+       if(u)quad([[r+.02,c+a],[r+.02,c+b],[r+.14,c+b],[r+.14,c+a]],W);if(d)quad([[r+.86,c+a],[r+.86,c+b],[r+.98,c+b],[r+.98,c+a]],W);
+       if(l)quad([[r+a,c+.02],[r+b,c+.02],[r+b,c+.14],[r+a,c+.14]],W);if(rt)quad([[r+a,c+.86],[r+b,c+.86],[r+b,c+.98],[r+a,c+.98]],W)}
+     ctx.restore();return}
