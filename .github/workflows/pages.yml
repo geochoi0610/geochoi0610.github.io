@@ -87,6 +87,12 @@ jobs:
           git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-streets.patch
           git -c core.autocrlf=false apply --directory=_site .github/patches/city-streets.patch
           cp .github/city-streets-art/city-streets-*.jpg _site/assets/
+      - name: Refine civic facilities and add on-track tram stops
+        shell: bash
+        run: |
+          git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-civic.patch
+          git -c core.autocrlf=false apply --directory=_site .github/patches/city-civic.patch
+          cp .github/city-civic-art/city-civic-*.jpg _site/assets/
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app
