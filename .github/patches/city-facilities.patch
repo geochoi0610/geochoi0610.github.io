@@ -1,0 +1,776 @@
+diff --git a/eco-art.js b/eco-art.js
+index 10d82f5..cfec1f7 100644
+--- a/eco-art.js
++++ b/eco-art.js
+@@ -14,6 +14,31 @@
+   Object.assign(images,{"city-civic-stone":{"file":"city-civic-stone.jpg","width":448,"height":448},"city-civic-roof":{"file":"city-civic-roof.jpg","width":448,"height":448}});
+   const facilityFacades={eco_recycler:'city-streets-recycler',eco_repair:'city-streets-repair'};
+   Object.assign(images,{"city-streets-recycler":{"file":"city-streets-recycler.jpg","width":640,"height":320},"city-streets-repair":{"file":"city-streets-repair.jpg","width":640,"height":320}});
++  const previewAssets=new Map();
++  function civicPreviewImages(type,refresh){
++    if(!siteDesigns.usesCivicFinish(type)||typeof Image!=='function')return {};
++    function acquire(name){
++      let entry=previewAssets.get(name);
++      if(!entry){
++        const image=new Image();
++        entry={image,callbacks:new Set()};
++        previewAssets.set(name,entry);
++        const ready=()=>{
++          for(const notify of entry.callbacks)notify();
++          entry.callbacks.clear();
++        };
++        image.addEventListener('load',ready,{once:true});
++        image.addEventListener('error',()=>entry.callbacks.clear(),{once:true});
++        image.src='assets/'+images[name].file;
++      }
++      if(entry.image.naturalWidth)return entry.image;
++      if(!entry.image.complete)entry.callbacks.add(refresh);
++      return null;
++    }
++    const atlas=acquire(civicMaterials.atlas),facade=facilityFacades[type];
++    return {materials:{atlas},facadeTexture:facade?acquire(facade):null};
++  }
++
+   const drawnSites=new Set(['eco_camp','eco_urbanforest','eco_sportspark','eco_plaza','eco_evcharge','eco_h2charge','eco_rain','eco_resident',
+     'eco_library','eco_care','eco_play','eco_park','eco_lakepark',...projectedSites]);
+   for(const views of Object.values(photoArt))for(const photo of views)images[photo.name]=photo;
+@@ -134,7 +159,7 @@
+       const C=B.ctx,img=B.images[photo.name];
+       if(!img){B.need(photo.name);return false;}
+       const [u,v]=photo.gate;
+-      const points=[at(entrance,1),at(u,.985),at(u,v)];
++      const points=[at(entrance,1),at(u,v)];
+       C.save();
+       if(!photo.noGate){
+       C.lineJoin='round';C.lineCap='butt';C.beginPath();
+@@ -180,7 +205,10 @@
+           materials[key]=B.images[name];
+         }
+       }
+-      const drawDesign=(project)=>siteDesigns.draw(designType,{ctx:C,at:project,scale:z,entrance,facadeTexture:B.images[facadeName],materials});
++      const drawDesign=project=>{
++        const params={ctx:C,at:project,scale:z,entrance,facadeTexture:B.images[facadeName],materials};
++        return siteDesigns.drawRaster(designType,params)||siteDesigns.draw(designType,params);
++      };
+       const paint=crossing?()=>{drawDesign((u,v,h)=>at(.015+u*.235,v,h));return drawDesign((u,v,h)=>at(.75+u*.235,v,h));}:()=>drawDesign(at);
+       if(!renderedPhoto&&!paint()){
+         drawLocalFacility(type,C,z,at,entrance);
+@@ -194,46 +222,65 @@
+       C.restore();
+       return true;
+     }
+-    function boundaryPoint(p,lo,hi){
+-      const r=clamp(p.r,lo,hi),c=clamp(p.c,lo,hi),ds=[Math.abs(p.r-lo),Math.abs(p.c-hi),Math.abs(p.r-hi),Math.abs(p.c-lo)];
+-      const side=ds.indexOf(Math.min(...ds)),s=hi-lo;
+-      if(side===0)return{r:lo,c,t:c-lo};if(side===1)return{r,c:hi,t:s+r-lo};if(side===2)return{r:hi,c,t:2*s+hi-c};return{r,c:lo,t:3*s+hi-r};
++    const approachDepth={walk:.11,road:.15,tram:.22,bike:.11};
++    function edgePoint(access,depth){
++      const {r,c}=access.edge,sign=access.entry[1]==='+'?1:-1;
++      return access.entry[0]==='r'?P(r+sign*depth,c):P(r,c+sign*depth);
+     }
+-    function pointAt(t,lo,hi){const s=hi-lo,p=4*s;t=(t%p+p)%p;if(t<=s)return{r:lo,c:lo+t};if(t<=2*s)return{r:lo+t-s,c:hi};if(t<=3*s)return{r:hi,c:hi-(t-2*s)};return{r:hi-(t-3*s),c:lo};}
+-    function routeFor(b,L,a){
+-      const n=L.n,lo=Math.max(.055,(1-L.fill)/2-.035),hi=1-lo,s=hi-lo,perimeter=4*s;
+-      const start={r:(a.edge.r-b.r)/n,c:(a.edge.c-b.c)/n};
+-      const rawDoor=B.unworld?B.unworld(L.door.x,L.door.y):{r:(L.door.y/32-L.door.x/64)/2,c:(L.door.y/32+L.door.x/64)/2};
+-      const door={r:(rawDoor.r-b.r)/n,c:(rawDoor.c-b.c)/n};
+-      const A=boundaryPoint(start,lo,hi),D=boundaryPoint(door,lo,hi),forward=(D.t-A.t+perimeter)%perimeter,sign=forward<=perimeter/2?1:-1,distance=sign===1?forward:perimeter-forward;
+-      const corners=[];for(let i=-4;i<=8;i++){const t=i*s,progress=sign*(t-A.t);if(progress>1e-7&&progress<distance-1e-7)corners.push({t,progress});}
+-      const points=[a.edge,P(b.r+A.r*n,b.c+A.c*n)];
+-      // First point above is a grid edge; all subsequent returned points use world coordinates.
+-      points[0]=P(a.edge.r,a.edge.c);
+-      for(const corner of corners.sort((a,b)=>a.progress-b.progress)){const p=pointAt(corner.t,lo,hi);points.push(P(b.r+p.r*n,b.c+p.c*n));}
+-      points.push(P(b.r+D.r*n,b.c+D.c*n),L.door);return points;
++    function routeFor(b,L,access){
++      const outer=edgePoint(access,approachDepth[access.kind]||.1);
++      return [L.door,outer];
+     }
+     function drawEntrances(){
+       const S=B.state(),C=B.ctx,z=B.scale();
+       const buildings=M.buildingList(S),occupied=M.occupiedCells(S,B.env);
++      const kinds=['walk','road','tram','bike'];
+       for(const b of buildings){
+         const id=M.descriptor(b.type)?.id;
+-        if(!id||id==='eco_tree'||b.building||id==='eco_tramstop'&&M.stationOnTrack(S,b)||id==='eco_stop'&&M.stopOnRoute(S,b))continue;
+-        const n=b.n||1, side=(id==='eco_tramstop' && M.stationTrackEntry(S,b,B.env))||b.entry||'c+';
+-        const [dr,dc]=siteGrid(side,siteEntrance(side,b.entryOffset??0,n),.90);
+-        const L=(!drawnSites.has(id)&&layout(b))||{n,fill:.88,door:P(b.r+dr*n,b.c+dc*n)};
++        if(id==='eco_tree'||b.building)continue;
++        const n=b.n||1;
++        const bus=id==='eco_stop',tram=id==='eco_tramstop';
++        const platform=bus&&M.stopOnRoute(S,b)||tram&&M.stationOnTrack(S,b);
++        const side=(bus&&M.stopRoadEntry(S,b,B.env))||(tram&&M.stationTrackEntry(S,b,B.env))||b.entry||'c+';
+         const connections=M.entryConnections(S,b,B.env,occupied);
+-        for(const access of connections){
+-        const railOnly=access.kinds.includes('tram')&&!access.kinds.includes('road')&&!access.kinds.includes('walk');
+-        const route=routeFor(b,L,access),width=(railOnly?5:Math.max(5,L.n*6))*z;
+-        C.save();C.beginPath();[[0,0],[0,L.n],[L.n,L.n],[L.n,0]].forEach(([r,c],i)=>{const p=screen(P(b.r+r,b.c+c));if(i)C.lineTo(p.x,p.y);else C.moveTo(p.x,p.y)});C.closePath();C.clip();
+-        C.lineCap='butt';C.lineJoin='round';C.beginPath();route.forEach((point,i)=>{const p=screen(point);if(i)C.lineTo(p.x,p.y);else C.moveTo(p.x,p.y)});
+-        C.strokeStyle=railOnly?'#827c65':'#c7b89b';C.lineWidth=width+2*z;C.stroke();
+-        C.strokeStyle=railOnly?'#e7cb7e':'#f0e7d4';C.lineWidth=width;C.stroke();C.restore();
++        if(!connections.length)continue;
++        const offset=b.entryOffset??0;
++        const order=(a,d)=>Math.abs(a.offset+.5-n/2)-Math.abs(d.offset+.5-n/2);
++        const front=connections.find(a=>a.entry===side&&a.offset===offset)||
++          connections.filter(a=>a.entry===side).sort(order)[0];
++        const routes=[];
++        if(front)routes.push(front);
++        if(!platform){
++          const visited=new Set(front?.kinds||[]);
++          const slot=a=>a.entry+':'+a.offset;
++          const seenSlots=new Set(front?[slot(front)]:[]);
++          for(const kind of kinds){
++            if(visited.has(kind))continue;
++            const link=connections.filter(a=>a.kinds.includes(kind)&&!seenSlots.has(slot(a))).sort(order)[0];
++            if(!link)continue;
++            seenSlots.add(slot(link));
++            for(const type of link.kinds)visited.add(type);
++            routes.push(link);
++          }
++        }
++        for(const access of routes){
++          const kind=access.kind,isFront=access===front;
++          if(platform&&(kind!=='walk'||access.entry!==side))continue;
++          const [dr,dc]=siteGrid(access.entry,siteEntrance(access.entry,access.offset,n),.88);
++          const paintedGate=drawnSites.has(id)||platform;
++          const door=isFront&&!paintedGate&&layout(b)?.door||edgePoint(access,isFront?-.12*n:-.14);
++          const route=routeFor(b,{door:platform?P(b.r+dr*n,b.c+dc*n):door},access);
++          const a=screen(route[0]),d=screen(route[1]);
++          if(Math.hypot(d.x-a.x,d.y-a.y)<1)continue;
++          const railOnly=kind==='tram',width=(isFront?7:5)*z;
++          C.save();C.lineCap='butt';C.beginPath();C.moveTo(a.x,a.y);C.lineTo(d.x,d.y);
++          C.strokeStyle=railOnly?'#8f9082':'#b2a68d';C.lineWidth=width+2*z;C.stroke();
++          C.strokeStyle=railOnly?'#cbcbb5':'#e3dbc4';C.lineWidth=width;C.stroke();
++          C.restore();
+         }
+       }
+     }
+     return{layout,drawBuilding,drawEntrances,routeFor};
+   }
+-  return{images,profiles,rearVariants,drawnSites,projectedSites,photoArt,facing,siteGrid,siteEntrance,install};
++  return{images,profiles,rearVariants,drawnSites,projectedSites,photoArt,facing,siteGrid,siteEntrance,civicPreviewImages,install};
+ });
+diff --git a/eco-facility-light.js b/eco-facility-light.js
+new file mode 100644
+index 0000000..3da2699
+--- /dev/null
++++ b/eco-facility-light.js
+@@ -0,0 +1,189 @@
++
++(function(root,factory){
++  const api=factory();
++  if(typeof module==='object'&&module.exports)module.exports=api;
++  if(root)root.EcoCityFacilityLight=api;
++})(typeof globalThis!=='undefined'?globalThis:this,function(){
++  'use strict';
++  const EPSILON=1e-5;
++  const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
++  const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
++  const unit=a=>{const size=Math.hypot(...a);return size>a.length*EPSILON?a.map(v=>v/size):null;};
++  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
++  const clamp=(value,min,max)=>Math.max(min,Math.min(max,value));
++  const shades=new Map();
++  function tint(color,amount){
++    const key=color+':'+amount.toFixed(3);
++    if(shades.has(key))return shades.get(key);
++    const rgb=[1,3,5].map(p=>parseInt(color.slice(p,p+2),16));
++    const light=clamp(amount,0,1);
++    const result='#'+rgb.map((v,i)=>{
++      const channel=v*(.63+light*.46)+[17,24,32][i]*(1-light)+[10,8,4][i]*light;
++      return Math.round(clamp(channel,0,255)).toString(16).padStart(2,'0');
++    }).join('');
++    if(shades.size>1800)shades.clear();
++    shades.set(key,result);
++    return result;
++  }
++  function hull(points){
++    const sorted=points.slice().sort((a,b)=>a.x-b.x||a.y-b.y);
++    const turn=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
++    const lower=[],upper=[];
++    for(const p of sorted){
++      while(lower.length>1&&turn(lower.at(-2),lower.at(-1),p)<=EPSILON)lower.pop();
++      lower.push(p);
++    }
++    for(let i=sorted.length-1;i>=0;i--){
++      const p=sorted[i];
++      while(upper.length>1&&turn(upper.at(-2),upper.at(-1),p)<=EPSILON)upper.pop();
++      upper.push(p);
++    }
++    lower.pop();upper.pop();
++    return lower.concat(upper);
++  }
++  function bounds(points){
++    let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
++    for(const p of points){left=Math.min(left,p.x);right=Math.max(right,p.x);top=Math.min(top,p.y);bottom=Math.max(bottom,p.y);}
++    return {left,right,top,bottom};
++  }
++  function trace(ctx,points){
++    for(const [i,p] of points.entries())i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y);
++    ctx.closePath();
++  }
++  function distanceToBox(a,b){
++    return a.right<b.left||a.left>b.right||a.top>b.bottom||a.bottom<b.top;
++  }
++
++  // A site's original primitives are both the render geometry and the light blockers.
++  function scene(at,scale){
++    const origin=at(0,0),u=at(1,0),v=at(0,1);
++    const heightUnit=Math.max(24,Math.hypot(u.x-origin.x,2*(u.y-origin.y))/Math.max(.1,scale));
++    const camera=unit([Math.sign(u.y-origin.y)*.57,Math.sign(v.y-origin.y)*.57,.72]);
++    function fromScreen(x,y,z){
++      return unit([
++        x*Math.sign(u.x-origin.x)+y*Math.sign(u.y-origin.y),
++        x*Math.sign(v.x-origin.x)+y*Math.sign(v.y-origin.y),z
++      ]);
++    }
++    const sun=fromScreen(-.39,-.23,.91);
++    const penumbra=fromScreen(-.45,-.20,.91);
++    const contact=fromScreen(-.07,-.044,1);
++    const volumes=[];
++    const toWorld=([u,v,h=0])=>[u,v,h/heightUnit];
++    const toScreen=([u,v,h=0])=>at(u,v,h*heightUnit);
++    function add(points,bottom,top){
++      if(top-bottom<3.5||top<5)return;
++      const n=points.length;
++      const vertices=points.map(([u,v])=>toWorld([u,v,bottom])).concat(points.map(([u,v])=>toWorld([u,v,top])));
++      const edges=[];
++      for(let i=0;i<n;i++){
++        const j=(i+1)%n;
++        edges.push([i,j],[n+i,n+j],[i,i+n]);
++      }
++      volumes.push({vertices,edges,top:top/heightUnit,bottom:bottom/heightUnit});
++    }
++    function surface(points,vertical){
++      const world=points.map(toWorld),screen=points.map(p=>at(...p)),a=world[0];
++      const first=sub(world[1],a);
++      let normal=null;
++      for(let i=2;i<world.length&&!normal;i++)normal=unit(cross(first,sub(world[i],a)));
++      if(!normal)return null;
++      if(!vertical&&(Math.abs(normal[2])>.85?normal[2]<0:dot(normal,camera)<0))normal=normal.map(n=>-n);
++      let area=0;
++      for(let i=1;i<screen.length-1;i++){
++        const b=screen[i],c=screen[i+1],x=screen[0];
++        area+=(b.x-x.x)*(c.y-x.y)-(b.y-x.y)*(c.x-x.x);
++      }
++      return {
++        a,normal,screen,area:Math.abs(area)/2,box:bounds(screen),
++        diffuse:Math.max(0,dot(normal,sun)),h:Math.min(...world.map(p=>p[2]))
++      };
++    }
++    function cast(ctx,receiver,ray,color,onlyContact){
++      const {a,normal,box}=receiver,incidence=dot(normal,ray);
++      if(incidence<.075)return;
++      let count=0;
++      ctx.beginPath();
++      for(const volume of volumes){
++        if(volume.top<receiver.h-.02)continue;
++        if(onlyContact&&Math.abs(volume.bottom-receiver.h)>.028)continue;
++        const heights=volume.vertices.map(p=>dot(sub(p,a),normal)/incidence);
++        if(Math.max(...heights)<.012)continue;
++        const projected=[];
++        const push=(vertex,t)=>projected.push(toScreen(vertex.map((s,i)=>s-ray[i]*t)));
++        heights.forEach((t,i)=>{if(t>=EPSILON)push(volume.vertices[i],t);});
++        // Clip the light-blocking volume against the receiving plane before projecting it.
++        for(const [i,j] of volume.edges){
++          const h1=heights[i],h2=heights[j];
++          if((h1<0)===(h2<0))continue;
++          const along=h1/(h1-h2);
++          const p=volume.vertices[i],q=volume.vertices[j];
++          push(p.map((s,k)=>s+(q[k]-s)*along),0);
++        }
++        if(projected.length<3||distanceToBox(bounds(projected),box))continue;
++        const outline=hull(projected);
++        if(outline.length<3)continue;
++        trace(ctx,outline);count++;
++      }
++      if(count){ctx.fillStyle=color;ctx.fill();}
++    }
++    function shadows(ctx,receiver){
++      if(!receiver||receiver.area<19)return;
++      ctx.save();
++      ctx.beginPath();trace(ctx,receiver.screen);ctx.clip();
++      if(receiver.area>100&&receiver.normal[2]>.75){
++        cast(ctx,receiver,contact,'rgba(45,45,35,.24)',true);
++      }
++      if(receiver.diffuse>.10){
++        cast(ctx,receiver,penumbra,'rgba(64,69,64,.16)',false);
++        cast(ctx,receiver,sun,'rgba(39,51,62,.25)',false);
++      }
++      ctx.restore();
++    }
++    return {add,surface,shadows};
++  }
++
++  let grainImage;
++  const grainPatterns=new WeakMap();
++  function grain(ctx,receiver,kind){
++    if(receiver.area<42||kind==='glass'||kind==='water'||typeof document==='undefined'||!ctx.createPattern)return;
++    if(!grainImage){
++      const cv=document.createElement('canvas');cv.width=96;cv.height=96;
++      const g=cv.getContext('2d'),pixels=g.createImageData(cv.width,cv.height);
++      let rand=31751;
++      for(let i=0;i<pixels.data.length;i+=4){
++        rand=(Math.imul(rand,1664525)+1013904223)>>>0;
++        const fine=(rand>>>24)-128;
++        const granular=Math.round(128+fine*.64);
++        pixels.data[i]=granular;pixels.data[i+1]=granular;pixels.data[i+2]=granular;
++        pixels.data[i+3]=215;
++      }
++      g.putImageData(pixels,0,0);grainImage=cv;
++    }
++    let pattern=grainPatterns.get(ctx);
++    if(!pattern){pattern=ctx.createPattern(grainImage,'repeat');grainPatterns.set(ctx,pattern);}
++    if(!pattern)return;
++    ctx.save();
++    ctx.beginPath();trace(ctx,receiver.screen);
++    ctx.globalAlpha*=kind==='paving'?.22:.14;
++    ctx.globalCompositeOperation='overlay';
++    ctx.fillStyle=pattern;ctx.fill();
++    ctx.restore();
++  }
++
++  function grade(ctx,width,height){
++    const image=ctx.getImageData(0,0,width,height),pixels=image.data;
++    // Balance the whole sprite against warm daylight and dark recesses, not just individual material faces.
++    const curve=(value)=>255*clamp((Math.pow(clamp(value/255,0,1),.91)-.47)*1.20+.46,0,1);
++    for(let i=0;i<pixels.length;i+=4){
++      if(!pixels[i+3])continue;
++      const lum=(pixels[i]*.2126+pixels[i+1]*.7152+pixels[i+2]*.0722);
++      const warmth=Math.sin(Math.PI*lum/255);
++      pixels[i]=curve(lum+(pixels[i]-lum)*1.09)+8*warmth;
++      pixels[i+1]=curve(lum+(pixels[i+1]-lum)*1.09)+3*warmth;
++      pixels[i+2]=curve(lum+(pixels[i+2]-lum)*1.09)-5*warmth;
++    }
++    ctx.putImageData(image,0,0);
++  }
++  return {scene,tint,grain,grade};
++});
+diff --git a/eco-model.js b/eco-model.js
+index 20bae6e..0e1151e 100644
+--- a/eco-model.js
++++ b/eco-model.js
+@@ -366,7 +366,7 @@
+   function entranceCellFree(S, p, env, occupied) {
+     const key = keyOf(p.r, p.c);
+     return inside(p.r, p.c, env) && inZone(p.r, p.c, env) &&
+-      !occupied.has(key) && !conservation(S)[key];
++      (!occupied.has(key)||hasPlatform(S,key)) && !conservation(S)[key];
+   }
+   function accessAt(S, b, entry, offset, env, occupied) {
+     const result = entranceSlot(b, entry, offset), p = result.cell, key = keyOf(p.r, p.c);
+@@ -420,6 +420,10 @@
+     const id=typeId(building);
+     return id==='eco_stop'?'bus':id==='eco_tramstop'?'tram':null;
+   }
++  function hasPlatform(S,key){
++    const layer=platformLayer((S.b||{})[key]);
++    return !!layer&&!!pathMap(S,layer)[key];
++  }
+   function stopOnRoute(S,b){
+     return !!pathMap(S,'bus')[keyOf(b.r,b.c)];
+   }
+@@ -444,20 +448,19 @@
+     });
+     return sides.sort((a,b)=>b.score-a.score)[0].entry;
+   }
+-  function selectEntrance(S, b, env, occupied, keepCurrent) {
+-    var details = entranceDetails(b), current = accessAt(S, b, details.entry, details.offset, env, occupied);
+-    // Bus stops and storefronts prefer a pedestrian entrance when a walkway is added.
+-    const storefront=typeId(b)==='eco_shop';
+-    if (keepCurrent && (current.kind === 'walk' || current.kind === 'road' && !['eco_stop','eco_tramstop','eco_shop'].includes(typeId(b)))) return current;
+-    const usable=a=>a.connected&&(!storefront||a.kind==='walk'||a.kind==='road');
+-    var best = keepCurrent && usable(current) ? current : null, rank = { walk: 0, road: 1, tram: 2, bike: 3 };
+-    ENTRIES.forEach(function (entry) {
+-      for (var offset = 0; offset < details.n; offset++) {
+-        var candidate = accessAt(S, b, entry, offset, env, occupied);
+-        if (usable(candidate) && (!best || rank[candidate.kind] < rank[best.kind])) best = candidate;
+-      }
+-    });
+-    return best || current;
++  function selectEntrance(S,b,env,occupied,keepCurrent){
++    const details=entranceDetails(b);
++    const current=accessAt(S,b,details.entry,details.offset,env,occupied);
++    const rank={walk:0,road:1,tram:2,bike:3};
++    const centered=a=>Math.abs(a.offset+.5-details.n/2);
++    let best=keepCurrent&&current.connected?current:null;
++    for(const entry of ENTRIES)for(let offset=0;offset<details.n;offset++){
++      const candidate=accessAt(S,b,entry,offset,env,occupied);
++      if(!candidate.connected)continue;
++      if(!best||rank[candidate.kind]<rank[best.kind]||
++        rank[candidate.kind]===rank[best.kind]&&centered(candidate)<centered(best))best=candidate;
++    }
++    return best||current;
+   }
+   function syncEntrances(S, env) {
+     if (!S || !object(S.b)) return { changed: 0 };
+diff --git a/eco-project.css b/eco-project.css
+index 819b1c9..a6a393d 100644
+--- a/eco-project.css
++++ b/eco-project.css
+@@ -215,3 +215,52 @@ dialog.eco-share-dialog {width:min(660px,calc(100% - 28px))}
+ .app.eco-menu-collapsed .eco-sidebar-top{grid-template-columns:1fr}
+ .app.eco-menu-collapsed .eco-sidebar-top .eco-erase-tool{display:none}
+ @media(max-width:350px){.bottom .eco-sidebar-top .eco-erase-tool{padding-inline:4px}.bottom .eco-sidebar-toggle{font-size:10px}}
++
++/* Unified text in the facility menu, city header and contextual guide. */
++.app {
++  --eco-interface-font: "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
++  --eco-interface-size: 12px;
++  --eco-interface-ink: #24352c;
++}
++.app > .bottom :is(.eco-card,.eco-card-name,.eco-cost,.eco-cost.eco-budget-warning,.eco-card-kind,
++  .eco-category,.eco-category-select,.eco-category-select option,.eco-sidebar-toggle,.eco-erase-tool,
++  .eco-tools summary,.eco-controls button,.eco-controls select,.eco-controls option,.eco-controls label,
++  .eco-feedback,.side button,.side button span),
++.app.eco-menu-collapsed > .bottom .eco-sidebar-toggle,
++html body .app > .hud :is(.brand,.chip,.k,.chip b,.eco-happiness-rate,.eco-happiness-rate.is-negative,
++  .level button,.eco-music-label),
++.app > .stage :is(.toolhint,.toolhint button) {
++  font-family:var(--eco-interface-font);
++  font-size:var(--eco-interface-size);
++  font-weight:600;
++  line-height:1.35;
++  text-align:center;
++  color:var(--eco-interface-ink);
++}
++.app > .bottom select {text-align-last:center}
++.app > .bottom .eco-category-select {padding-inline:20px}
++.app > .bottom .eco-controls label {justify-content:center}
++.app > .bottom .eco-erase-tool[aria-pressed=true] {background:#fbe4de;color:var(--eco-interface-ink)}
++.app > .bottom .eco-controls button[aria-pressed=true] {background:#def0e3;color:var(--eco-interface-ink)}
++html body .app > .hud #stats,.app > .hud .chip,.app > .hud .level {justify-content:center}
++.app > .hud {justify-content:center}
++.app > .hud .level {margin-left:0;flex-wrap:wrap}
++.app > .stage .toolhint {max-width:calc(100% - 16px);white-space:normal;justify-content:center}
++.app > .stage .toolhint button {flex:0 0 auto}
++.app > .hud .saved::after {
++  font:600 var(--eco-interface-size)/1.35 var(--eco-interface-font);
++  color:var(--eco-interface-ink);
++  background:#edf5ee;
++}
++
++.eco-happiness-guide {
++  margin:16px 0 12px;
++  padding:13px 14px;
++  border:1px solid #d4e2d9;
++  border-radius:9px;
++  background:#f4f8f5;
++}
++.eco-happiness-guide h3 {margin:0 0 9px;font-size:15px}
++.eco-feature-dialog .eco-happiness-guide p {margin:8px 0;font-size:13px}
++.eco-feature-dialog .eco-happiness-guide p:last-child {margin-bottom:0}
++.eco-happiness-guide ul {margin:6px 0;padding-left:21px;font-size:13px;line-height:1.6}
+diff --git a/eco-site-designs.js b/eco-site-designs.js
+index 3410d08..dc2a721 100644
+--- a/eco-site-designs.js
++++ b/eco-site-designs.js
+@@ -1,8 +1,9 @@
+ (function (root, factory) {
+-  const api = factory();
++  const common=typeof module==='object'&&module.exports;
++  const api = factory(common?require('./eco-facility-light.js'):root.EcoCityFacilityLight);
+   if (typeof module === 'object' && module.exports) module.exports = api;
+   if (root) root.EcoCitySiteDesigns = api;
+-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
++})(typeof globalThis !== 'undefined' ? globalThis : this, function (facilityLight) {
+   'use strict';
+ 
+   const shade = 'rgba(39, 53, 43, .17)';
+@@ -48,7 +49,7 @@
+     if(typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))return color;
+     return '#'+[1,3,5].map(i=>Math.round(parseInt(color.slice(i,i+2),16)*(1-k)+parseInt(other.slice(i,i+2),16)*k).toString(16).padStart(2,'0')).join('');
+   };
+-  function drawing(ctx, at, scale, entrance, facadeTexture, civicStyle, materials) {
++  function drawing(ctx, at, scale, entrance, facadeTexture, civicStyle, materials, light) {
+     const shadeColor=color=>civicStyle&&typeof color==='string'?(trimTones[color]||color):color;
+     const origin = at(0, 0, 0), uAxis = at(1, 0, 0), vAxis = at(0, 1, 0);
+     const handedness = Math.sign((uAxis.x - origin.x) * (vAxis.y - origin.y) - (uAxis.y - origin.y) * (vAxis.x - origin.x));
+@@ -71,7 +72,15 @@
+     }
+ 
+     function fill(points, color, material) {
+-      if(material&&civicStyle){finishFace(points,color,material);return;}
++      if(civicStyle&&(material||light&&/^#[0-9a-f]{6}$/i.test(color))){
++        const ground=points.every(p=>!p[2]);
++        finishFace(points,color,material||(ground?'ground':'detail'));
++        return;
++      }
++      fillRaw(points,color);
++    }
++
++    function fillRaw(points,color){
+       trace(points);
+       ctx.closePath();
+       ctx.fillStyle = shadeColor(color);
+@@ -91,24 +100,39 @@
+       if (area * handedness > 0) fill(points, color, 'roof');
+     }
+ 
+-    // Sample the material atlas using the existing face as a clip.
+     const atlasCells={stone:[0,0],paving:[0,0],roof:[1,0],metal:[1,0],glass:[0,1],brick:[1,1],water:[0,1]};
+     function finishFace(points,color,kind,vertical=false){
+-      if(!civicStyle||typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))return fill(points,color);
+-      const p=points.map(([u,v,z])=>at(u,v,z)),base=shadeColor(color);
++      if(!civicStyle||typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color))return fillRaw(points,color);
++      const receiver=light?.surface(points,vertical);
++      const p=receiver?.screen||points.map(([u,v,z])=>at(u,v,z));
+       const low=Math.min(...p.map(a=>a.y)),high=Math.max(...p.map(a=>a.y));
+       const glass=kind==='glass',metal=kind==='metal',water=kind==='water';
+-      if(high-low<3||typeof ctx.createLinearGradient!=='function')return fill(points,base);
+-      const gradient=ctx.createLinearGradient(0,low,0,high);
+-      const sun=glass?'#d7e8ee':metal?'#f3f3e6':'#fcf5e6';
+-      gradient.addColorStop(0,mix(base,sun,glass?.51:metal?.53:.33));
+-      gradient.addColorStop(.20,mix(base,sun,glass?.20:.11));
+-      gradient.addColorStop(.57,base);
+-      gradient.addColorStop(1,mix(base,'#253b4b',glass?.61:metal?.52:.31));
+-      fill(points,gradient);
+-
++      const base=shadeColor(color),diffuse=receiver?.diffuse??.58;
++      const local=facilityLight?.tint(base,diffuse)||base;
++      const sun=glass?'#d7e8ee':metal?'#f0eee0':'#f6ebd4';
++      if(high-low<2.6||typeof ctx.createLinearGradient!=='function')fillRaw(points,local);
++      else{
++        const gradient=ctx.createLinearGradient(0,low,0,high);
++        const upper=glass?.64:metal?.42:.12+diffuse*.25;
++        gradient.addColorStop(0,mix(local,sun,upper));
++        gradient.addColorStop(glass?.24:.21,mix(local,sun,upper*.47));
++        gradient.addColorStop(glass?.49:.68,local);
++        gradient.addColorStop(1,mix(local,'#223445',glass?.65:metal?.54:.28));
++        fillRaw(points,gradient);
++      }
+       const img=materials?.atlas,cell=atlasCells[kind];
+-      if(!img||!cell||!ctx.transform||!ctx.drawImage||scale<.30)return;
++      if(img&&cell&&ctx.transform&&ctx.drawImage&&scale>=.28){
++        textureMaterial(points,p,img,cell,kind,vertical,diffuse);
++      }
++      if(receiver){
++        facilityLight.grain(ctx,receiver,kind);
++        if(receiver.area>45)edgeDepth(ctx,points,receiver,kind,vertical);
++        light.shadows(ctx,receiver);
++      }
++    }
++
++    function textureMaterial(points,p,img,cell,kind,vertical,diffuse){
++      const glass=kind==='glass',water=kind==='water',metal=kind==='metal';
+       let a,b,c;
+       if(p.length===4){
+         [a,b,c]=vertical||glass&&points[0][2]!==points[3][2]?[p[3],p[2],p[0]]:[p[0],p[1],p[3]];
+@@ -118,28 +142,39 @@
+         [a,b,c]=[at(u0,v0,h),at(Math.max(...u),v0,h),at(u0,Math.max(...v),h)];
+       }else return;
+       const ux=b.x-a.x,uy=b.y-a.y,vx=c.x-a.x,vy=c.y-a.y;
+-      const determinant=Math.abs(ux*vy-uy*vx);
+-      const threshold=glass?15:metal?145:kind==='paving'?115:56;
+-      if(determinant<threshold)return;
++      const area=Math.abs(ux*vy-uy*vx);
++      if(area<(glass?12:metal?120:52))return;
+       const w=img.naturalWidth||img.width,h=img.naturalHeight||img.height;
+       if(!w||!h)return;
+       ctx.save();
+       trace(points);ctx.closePath();ctx.clip();
+       ctx.globalCompositeOperation=glass||kind==='brick'?'source-over':water?'soft-light':'multiply';
+-      ctx.globalAlpha*=glass?.57:water?.26:kind==='paving'?.35:kind==='brick'?.49:kind==='metal'?.34:.60;
++      ctx.globalAlpha*=glass?.55:water?.30:kind==='paving'?.42:kind==='brick'?.47:metal?.26:.66;
++      if(kind==='brick'&&'filter' in ctx)ctx.filter=diffuse<.2?'brightness(73%) saturate(85%)':'brightness(98%) saturate(80%)';
+       ctx.transform(ux,uy,vx,vy,a.x,a.y);
+-      ctx.drawImage(img,w*(.008+.50*cell[0]),h*(.008+.50*cell[1]),w*.484,h*.484,0,0,1,1);
++      const across=Math.min(.484,.31+Math.hypot(ux,uy)*.00115);
++      const down=Math.min(.484,.27+Math.hypot(vx,vy)*.0016);
++      ctx.drawImage(img,w*(.008+.50*cell[0]),h*(.008+.50*cell[1]),w*across,h*down,0,0,1,1);
+       ctx.restore();
++    }
+ 
+-      if(!water&&determinant>105){
+-        ctx.save();
+-        trace(points);ctx.closePath();ctx.clip();
+-        const lit=vertical?points.slice(2,4):points.slice(0,2);
+-        line(lit,glass?'rgba(214,233,240,.45)':'rgba(251,242,215,.43)',1.4);
+-        const shadow=vertical?points.slice(0,2):points.slice(2,4);
+-        line(shadow,'rgba(35,43,49,.37)',1.5);
+-        ctx.restore();
++    function edgeDepth(ctx,points,receiver,kind,vertical){
++      if(kind==='water'||kind==='ground')return;
++      ctx.save();
++      trace(points);ctx.closePath();ctx.clip();
++      const glass=kind==='glass';
++      const side=vertical||glass&&points[0][2]!==points[3][2];
++      if(side){
++        line([points[0],points[3],points[2]],glass?'rgba(27,43,51,.72)':'rgba(44,45,37,.36)',glass?2.1:2.3);
++        line([points[0],points[1]],'rgba(31,40,41,.55)',1.9);
++        line([points[1],points[2]],'rgba(222,229,204,.40)',.87);
++      }else if(points.length===4){
++        line(points.slice(0,2),'rgba(244,241,221,.39)',1.65);
++        line(points.slice(2,4),'rgba(41,48,47,.35)',2.35);
++      }else if(receiver.area>180){
++        line(points,'rgba(37,48,47,.30)',1.55,true);
+       }
++      ctx.restore();
+     }
+ 
+     function prism(points, bottom, top, [cap, dark, light],metal=false) {
+@@ -170,10 +205,19 @@
+       const w=facadeTexture.naturalWidth||facadeTexture.width,h=facadeTexture.naturalHeight||facadeTexture.height;
+       if(!w||!h)return false;
+       ctx.save();
+-      if(civicStyle&&'filter' in ctx)ctx.filter='saturate(68%) contrast(94%) brightness(105%)';
++      const plane=[[u0,v,low],[u1,v,low],[u1,v,high],[u0,v,high]];
++      const receiver=light?.surface(plane);
++      if(civicStyle&&'filter' in ctx){
++        const brightness=Math.round(74+42*(receiver?.diffuse??.62));
++        ctx.filter='saturate(78%) contrast(108%) brightness('+brightness+'%)';
++      }
+       ctx.transform((q.x-p.x)/w,(q.y-p.y)/w,(r.x-p.x)/h,(r.y-p.y)/h,p.x,p.y);
+       ctx.drawImage(facadeTexture,0,0,w,h);
+       ctx.restore();
++      if(receiver){
++        edgeDepth(ctx,plane,receiver,'stone',true);
++        light.shadows(ctx,receiver);
++      }
+       return true;
+     }
+     function lot(color, border) {
+@@ -920,19 +964,55 @@
+     ['eco_rain',rainwater], ['eco_water',waterReuse], ['eco_purifier',purification], ['eco_sportspark',sportsPark], ['eco_resident',residentOffice], ['eco_plaza',plaza], ['eco_school',alignedSchool], ['eco_repair',closedRepair], ['eco_smartfarm',smartGreenhouse]
+   ]);
+ 
+-  function draw(type, { ctx, at, scale = 1, entrance = .5, facadeTexture, materials }) {
+-    const paint = designs.get(type);
+-    if (!paint) return false;
++  function draw(type, {ctx,at,scale=1,entrance=.5,facadeTexture,materials}) {
++    const paint=designs.get(type);
++    if(!paint)return false;
++    const civicStyle=civicStyleTypes.has(type);
++    const light=civicStyle&&facilityLight?facilityLight.scene(at,scale):null;
++    if(light){
++      const quiet=()=>{};
++      const model=drawing({fillText:quiet},at,scale,entrance);
++      for(const method of ['fill','line','rect','oval','face','roofFace','textureFront','lot','gate','bench'])model[method]=quiet;
++      model.box=(u0,v0,u1,v1,bottom,top)=>light.add(rectangle(u0,v0,u1,v1),bottom,top);
++      model.cylinder=(u,v,rx,ry,bottom,top)=>light.add(ellipse(u,v,rx,ry),bottom,top);
++      paint(model);
++    }
+     ctx.save();
+     try {
+-      ctx.lineJoin = 'round';
+-      ctx.lineCap = 'round';
+-      paint(drawing(ctx,at,scale,entrance,facadeTexture,civicStyleTypes.has(type),materials));
+-    } finally {
+-      ctx.restore();
+-    }
++      ctx.lineJoin='round';ctx.lineCap='round';
++      paint(drawing(ctx,at,scale,entrance,facadeTexture,civicStyle,materials,light));
++    }finally{ctx.restore();}
+     return true;
+   }
+ 
+-  return {draw,drawRiverBank,has:type=>designs.has(type),usesCivicFinish:type=>civicStyleTypes.has(type)};
++  const rasters=new Map();
++  function drawRaster(type,options){
++    const {ctx,at,scale=1,entrance=.5,materials,facadeTexture}=options;
++    if(!civicStyleTypes.has(type)||typeof document==='undefined'||scale<=0)return false;
++    const origin=at(0,0),u=at(1,0),v=at(0,1);
++    const vectors=[(u.x-origin.x)/scale,(u.y-origin.y)/scale,(v.x-origin.x)/scale,(v.y-origin.y)/scale];
++    const key=[type,entrance,materials?.atlas?1:0,facadeTexture?1:0,...vectors.map(value=>value.toFixed(2))].join('/');
++    let result=rasters.get(key);
++    if(!result){
++      const [ux,uy,vx,vy]=vectors;
++      const left=Math.floor(Math.min(0,ux,vx,ux+vx))-3,top=Math.floor(Math.min(0,uy,vy,uy+vy))-116;
++      const w=Math.ceil(Math.max(0,ux,vx,ux+vx))-left+4,h=Math.ceil(Math.max(0,uy,vy,uy+vy))-top+4;
++      const density=1.65,canvas=document.createElement('canvas');
++      canvas.width=Math.ceil(w*density);canvas.height=Math.ceil(h*density);
++      const item=canvas.getContext('2d',{willReadFrequently:true});
++      if(!item)return false;
++      item.scale(density,density);
++      draw(type,{...options,ctx:item,scale:1,at:(a,b,z=0)=>({x:a*ux+b*vx-left,y:a*uy+b*vy-top-z})});
++      facilityLight?.grade(item,canvas.width,canvas.height);
++      result={canvas,left,top,w,h,density};
++      if(rasters.size>=40)rasters.delete(rasters.keys().next().value);
++    }else rasters.delete(key);
++    rasters.set(key,result);
++    const {canvas,left,top,w,h,density}=result;
++    ctx.drawImage(canvas,0,0,w*density,h*density,origin.x+left*scale,origin.y+top*scale,w*scale,h*scale);
++    return true;
++  }
++
++  return {draw,drawRaster,drawRiverBank,has:type=>designs.has(type),usesCivicFinish:type=>civicStyleTypes.has(type)};
++
+ });
+diff --git a/eco-ui.js b/eco-ui.js
+index 34ff6fd..1afbc26 100644
+--- a/eco-ui.js
++++ b/eco-ui.js
+@@ -147,8 +147,13 @@
+           const cv=document.createElement('canvas');cv.width=144;cv.height=120;
+           const ctx=cv.getContext('2d');
+           if(ctx){
+-            global.EcoCitySiteDesigns.draw(d.id,{ctx,scale:1,entrance:.5,
+-              at:(u,v,h=0)=>({x:72+62*(v-u),y:33+31*(u+v)-.65*h})});
++            const preview=global.EcoCityArt?.civicPreviewImages(d.id,()=>{
++              facilityThumbs.delete(d.id);
++              render(true);
++            });
++            const designs=global.EcoCitySiteDesigns;
++            const options={...preview,ctx,scale:.65,entrance:.5,at:(u,v,h=0)=>({x:72+62*(v-u),y:33+31*(u+v)-.65*h})};
++            if(!designs.drawRaster(d.id,options))designs.draw(d.id,{...options,scale:1});
+             src=cv.toDataURL('image/png');facilityThumbs.set(d.id,src);
+           }
+         }
+@@ -574,7 +579,13 @@
+         heading.textContent = '행정동별 행복 지수';
+         html = '<p>도시 전체 <strong>' + points(rules.score) + '점</strong> · 분당 ' + signedPoints(rules.rate) + '점</p><ul class="eco-stat-list">' +
+           (rules.districts || []).map(group => '<li><span><strong>' + esc(group.name) + '</strong><small>주거 시설 ' + points(group.households) + '곳 · 분당 ' + signedPoints(group.rate) + '점</small></span><b>' + points(group.score) + '점</b></li>').join('') +
+-          '</ul><p class="eco-dialog-kicker">이전 저장 기록의 행복 지수는 도시 전체에 남아요. 행정동별 기록은 업데이트 이후부터 쌓여요.</p>';
++          '</ul><section class="eco-happiness-guide" aria-labelledby="eco-happiness-formula"><h3 id="eco-happiness-formula">행복 지수 계산식</h3>' +
++          '<p><strong>주거 시설 1곳의 분당 점수 = 충족한 조건 수 × 2 − 4</strong></p>' +
++          '<ul><li>전기 공급이 연결되어 있어요.</li><li>물 공급이 연결되어 있어요.</li><li>10타일 이내에 공원이나 하천 공원이 있어요.</li><li>10타일 이내에 운영 중인 자원순환 시설이 있어요.</li></ul>' +
++          '<p>준공된 주거 시설마다 조건 하나를 충족하면 +1점, 충족하지 못하면 −1점이에요. 예를 들어 전기와 물만 연결되면 분당 0점이에요.</p>' +
++          '<p><strong>행정동 분당 점수</strong>는 그 동의 주거 시설 점수를 더한 값이고, <strong>도시 분당 점수</strong>는 네 행정동의 분당 점수를 더한 값이에요.</p>' +
++          '<p><strong>누적 행복 지수 = 이전 점수 + 이번 1분의 점수</strong><br>실제로 플레이한 시간 1분마다 해당 분당 점수를 더해요.</p></section>' +
++          '<p class="eco-dialog-kicker">이전 저장 기록의 행복 지수는 도시 전체에 남아요. 행정동별 기록은 업데이트 이후부터 쌓여요.</p>';
+       }
+       if (html !== statBody) { body.innerHTML = html; statBody = html; }
+     }
+@@ -604,7 +615,7 @@
+       const rotation = ((Math.floor(Number(eco.viewRotation) || 0) % 4) + 4) % 4;
+       const season = ["봄","여름","가을","겨울"][((Math.floor(Number(eco.seasonIndex) || 0) % 4) + 4) % 4];
+       const populationText = population ? '<span class="chip eco-population" title="단독 주택 ' + esc(population.homes) + '곳 · 아파트 ' + esc(population.apartments) + '곳 · 수용 인원 ' + esc(population.capacity) + '명 · 입주율 ' + esc(Math.round(Number(population.occupancy || 0) * 100)) + '%">인구 <b>' + esc(population.total) + '</b>명</span>' : '';
+-      const text = populationText + '<span class="chip">시 예산 <b>' + esc(Number.isFinite(s.money) ? Math.floor(s.money) : '—') + '</b></span>' + (Number.isFinite(income) ? '<span class="chip eco-income" title="전기와 물을 공급받는 생산 시설의 초당 세금 수입">세금 수입 <b>' + esc(income) + '</b>/초</span>' : '') + '<button type="button" class="chip eco-happiness" data-eco-stat="happiness" aria-haspopup="dialog" title="주민 민원과 생활 여건에 따라 달라져요.">행복 지수 <b data-eco-happiness-score>' + esc(score) + '</b><span class="eco-happiness-rate' + (rate < 0 ? ' is-negative' : '') + '" data-eco-happiness-rate>' + (rate >= 0 ? '+' : '−') + esc(Math.abs(rate)) + '/분</span></button><button type="button" class="chip eco-mayor-title" data-eco-stat="title" aria-haspopup="dialog" title="최고 행복 지수에 따라 받은 칭호는 계속 유지돼요." data-eco-mayor-title>' + esc(rules.title || '칭호 없음') + '</button><span class="chip eco-season">계절 <b>' + season + '</b></span><span class="chip eco-view-angle" title="시점 회전으로 지도를 다른 방향에서 볼 수 있어요.">시점 <b>' + rotation * 90 + '°</b></span>';
++      const text = populationText + '<span class="chip">시 예산 <b>' + esc(Number.isFinite(s.money) ? Math.floor(s.money) : '—') + '</b></span>' + (Number.isFinite(income) ? '<span class="chip eco-income" title="전기와 물을 공급받는 생산 시설의 초당 세금 수입">세금 수입 <b>' + esc(income) + '</b>/초</span>' : '') + '<button type="button" class="chip eco-happiness" data-eco-stat="happiness" aria-haspopup="dialog" title="행정동별 점수와 행복 지수 계산식을 볼 수 있어요.">행복 지수 <b data-eco-happiness-score>' + esc(score) + '</b><span class="eco-happiness-rate' + (rate < 0 ? ' is-negative' : '') + '" data-eco-happiness-rate>' + (rate >= 0 ? '+' : '−') + esc(Math.abs(rate)) + '/분</span></button><button type="button" class="chip eco-mayor-title" data-eco-stat="title" aria-haspopup="dialog" title="최고 행복 지수에 따라 받은 칭호는 계속 유지돼요." data-eco-mayor-title>' + esc(rules.title || '칭호 없음') + '</button><span class="chip eco-season">계절 <b>' + season + '</b></span><span class="chip eco-view-angle" title="시점 회전으로 지도를 다른 방향에서 볼 수 있어요.">시점 <b>' + rotation * 90 + '°</b></span>';
+       if (statsText !== text || !stats.querySelector('[data-eco-stat]')) {
+         const focused = stats.contains(document.activeElement) && document.activeElement.dataset.ecoStat;
+         statsText = text;
+diff --git a/index.html b/index.html
+index 9f19005..43b9bd9 100644
+--- a/index.html
++++ b/index.html
+@@ -334,7 +334,7 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ }
+ @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+ </style><style id="eco-student-surface">html body #g4misbox,html body .hud #bdg,html body .hud #lv,html body .hud .xpbar{display:none!important}@media(max-width:1000px){html body .app>.hud{flex-wrap:wrap!important}html body .hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}html body .app>.hud .brand{font-size:16px}}</style>
+-<link rel="stylesheet" href="eco-project.css?v=city-landscape-2">
++<link rel="stylesheet" href="eco-project.css?v=city-facilities-1">
+ 
+ <div class="app">
+   <header class="hud">
+@@ -383,16 +383,17 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ <div class="veil" id="veil" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+ 
+ <script src="startup-map-b2b7225d1624.js"></script>
+-<script src="eco-model.js?v=city-transit-1"></script>
++<script src="eco-model.js?v=city-facilities-1"></script>
+ <script src="eco-world.js?v=city-transit-1"></script>
+ <script src="eco-runtime.js?v=20261211-2"></script>
+ <script src="eco-towns.js?v=city-expansion-1"></script>
+-<script src="eco-site-designs.js?v=city-transit-1"></script>
++<script src="eco-facility-light.js?v=city-facilities-1"></script>
++<script src="eco-site-designs.js?v=city-facilities-1"></script>
+ <script src="eco-photo-assets.js?v=city-streets-1"></script>
+-<script src="eco-art.js?v=city-transit-1"></script>
++<script src="eco-art.js?v=city-facilities-1"></script>
+ <script src="eco-riverpark.js?v=city-transit-1"></script>
+ <script src="eco-rules.js?v=city-streets-1"></script>
+-<script src="eco-ui.js?v=city-transit-1"></script>
++<script src="eco-ui.js?v=city-facilities-1"></script>
+ <script src="eco-signals.js?v=city-transit-1"></script>
+ <script src="eco-active-lanes.js?v=city-civic-1"></script>
+ <script src="eco-traffic.js?v=city-transit-1"></script>

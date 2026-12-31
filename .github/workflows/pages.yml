@@ -99,6 +99,11 @@ jobs:
           git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-transit.patch
           git -c core.autocrlf=false apply --directory=_site .github/patches/city-transit.patch
           cp .github/city-transit-art/city-transit-riverbank.png .github/city-transit-art/city-transit-civic-materials.jpg _site/assets/
+      - name: Relight civic facilities and refine the design interface
+        shell: bash
+        run: |
+          git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-facilities.patch
+          git -c core.autocrlf=false apply --directory=_site .github/patches/city-facilities.patch
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app
