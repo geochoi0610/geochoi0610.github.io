@@ -1,0 +1,1176 @@
+diff --git a/eco-adapter.js b/eco-adapter.js
+index 13cafaf..40f5e40 100644
+--- a/eco-adapter.js
++++ b/eco-adapter.js
+@@ -100,6 +100,7 @@
+       M.separateNetworks(S,env);
+       if(S.eco.projectUpgrade!==2&&RT){RT.repairLinks(S,env,M);S.eco.projectUpgrade=2;}
+       seedExistingSite(S);
++      M.expandRainwaterLots(S,env);
+       syncEntrances(S);
+       if (!ui) ui = root.EcoCityUI.mount(api);
+       startIncome();
+@@ -213,6 +214,11 @@
+         bridge.setBuildTool(null); hint(); render(); return;
+       }
+       if (!isTownOpen()) return;
++      if(id==='eco_erase'){
++        active={id,size:1,erase:true};movingKey=null;
++        bridge.setSelection(null);selected=null;
++        bridge.setBuildTool(null);hint();render();return;
++      }
+       const d = M.CATALOG[id];
+       if (!d) return;
+       if (d.kind === 'upgrade') {
+@@ -235,7 +241,7 @@
+       const B = bridge.state().b[k];
+       if (!B || B.type === 'hall') return;
+       selected = k; movingKey = k;
+-      active = { id: 'move', size: B.n || 1, erase: false };
++      active = { id: 'move', size: M.descriptor(B.type)?.id==='eco_rain' ? M.CATALOG.eco_rain.n : B.n||1, erase: false };
+       bridge.setBuildTool(null); hint(); render();
+     }
+     function hint() {
+@@ -245,6 +251,7 @@
+       if (!active) return;
+       const d = M.CATALOG[active.id];
+       text.textContent = movingKey ? '옮길 빈 곳을 누르세요 · 취소는 Esc' :
++        active.id==='eco_erase' ? '구간 지우기 · 다른 종류의 경로도 함께 지울 수 있어요' :
+         d.kind === 'building' ? d.label + ' · ' + active.size + '×' + active.size + '칸 · 놓을 곳을 누르세요' :
+         d.label + (active.erase ? ' 지우기' : ' 그리기') + ' · 지도에서 끌거나 칸을 누르세요';
+     }
+@@ -268,7 +275,7 @@
+     function pathKind() {
+       if (!active) return null;
+       return {road:'road',eco_walk:'walk',eco_bike:'bike',eco_bus:'bus',eco_tram:'tram',
+-        eco_conserve:'conserve',eco_river:'river'}[active.id] || null;
++        eco_conserve:'conserve',eco_river:'river',eco_erase:'eraseAll'}[active.id] || null;
+     }
+     function eventCell(e) {
+       const p = bridge.canvasXY(e.clientX, e.clientY);
+@@ -285,9 +292,18 @@
+       }
+       return out;
+     }
++    function eraseCells(a,b){
++      const cells=[],steps=Math.max(Math.abs(b.r-a.r),Math.abs(b.c-a.c),1);
++      for(let i=0;i<=steps;i++)cells.push({
++        r:Math.round(a.r+(b.r-a.r)*i/steps),c:Math.round(a.c+(b.c-a.c)*i/steps)
++      });
++      return cells;
++    }
+     function paintAt(t) {
+       if (!stroke || !t || !isTownOpen()) return;
+-      for (const cell of lineCells(stroke.last || t, t)) {
++      const start=stroke.last||t;
++      const cells=stroke.kind==='eraseAll'?eraseCells(start,t):lineCells(start,t);
++      for (const cell of cells) {
+         const k = cell.r + ',' + cell.c;
+         if (stroke.seen.has(k)) continue;
+         stroke.seen.add(k);
+@@ -557,7 +573,7 @@
+       }
+       if(route?.breakAt){const v=route.breakAt,p=point(v.r+.5,v.c+.5);label(p,'? 연결을 확인하세요','#b84036');}
+       if(hoverCell&&active){
+-        if(movingKey){const B=S.b[movingKey];polygon(Array.from({length:(B.n||1)**2},(_,i)=>({r:hoverCell.r+Math.floor(i/(B.n||1)),c:hoverCell.c+i%(B.n||1)})),'rgba(235,184,55,.18)','#bd8514',2);}
++        if(movingKey){const n=active.size||1;polygon(Array.from({length:n*n},(_,i)=>({r:hoverCell.r+Math.floor(i/n),c:hoverCell.c+i%n})),'rgba(235,184,55,.18)','#bd8514',2);}
+         else if(M.CATALOG[active.id]?.kind==='building'){
+           const n=active.size||M.CATALOG[active.id].n,ok=M.canBuild(S,active.id,hoverCell.r,hoverCell.c,env,n).ok;
+           polygon(Array.from({length:n*n},(_,i)=>({r:hoverCell.r+Math.floor(i/n),c:hoverCell.c+i%n})),ok?'rgba(52,145,90,.27)':'rgba(195,69,53,.28)',ok?'#2f7a55':'#b24035',2);
+@@ -565,10 +581,22 @@
+         }
+         else if(pathKind())polygon([hoverCell],active.erase?'rgba(207,72,61,.28)':'rgba(66,157,101,.25)',active.erase?'#b24035':'#2f7a55',2);
+       }
+-      const hall=M.buildingList(S).find(b=>b.type==='hall');
+-      if(hall){const r=hall.r+hall.n/2,c=hall.c+hall.n/2;
+-        for(const area of[{name:'지산동',r:r-14,c},{name:'송북동',r,c:c-14},{name:'고덕동',r,c:c+14},{name:'송탄동',r:r+14,c}])label(point(area.r,area.c),area.name,'#000',16);
++      const {r,c}=R.WORLD_CENTER, d=env.size/3;
++      // Each district is a triangle whose vertex is the map center.
++      const districts=[
++        ['지산동',r-d,c],['송북동',r,c-d],['고덕동',r,c+d],['송탄동',r+d,c]
++      ];
++      ctx.save();
++      ctx.font='700 16px "Malgun Gothic",sans-serif';
++      ctx.textAlign='center';ctx.textBaseline='middle';
++      for(const [name,rr,cc] of districts){
++        const p=point(rr,cc),width=ctx.measureText(name).width+28,height=30;
++        ctx.beginPath();ctx.roundRect(p.x-width/2,p.y-height/2,width,height,15);
++        ctx.fillStyle='rgba(21,50,37,.48)';ctx.fill();
++        ctx.strokeStyle='rgba(231,252,240,.27)';ctx.lineWidth=1;ctx.stroke();
++        ctx.fillStyle='#f4fff8';ctx.fillText(name,p.x,p.y);
+       }
++      ctx.restore();
+       if(WORLD&&bridge.viewport){const v=bridge.viewport();WORLD.drawSeason(ctx,v.width,v.height,S.eco.seasonIndex||0,Date.now()/1000);}
+       ctx.restore();lastDraw=Date.now();
+     }
+diff --git a/eco-art.js b/eco-art.js
+index 1c431c7..353f033 100644
+--- a/eco-art.js
++++ b/eco-art.js
+@@ -1,7 +1,8 @@
+ (function(root,factory){const commonjs=typeof module==='object'&&module.exports;const api=factory(commonjs?require('./eco-site-designs.js'):root.EcoCitySiteDesigns,commonjs?require('./eco-photo-assets.js'):root.EcoCityPhotoArt);if(commonjs)module.exports=api;if(root)root.EcoCityArt=api;})(typeof globalThis!=='undefined'?globalThis:this,function(siteDesigns,photoArt){
+   'use strict';
+   const images={"eco_civic_v3":{"file":"eco_civic_v3.png","width":1254,"height":1254,"crop":{"x":160,"y":85,"w":934,"h":1088},"foot":[627.201,1172.477],"door":[866.564,1071.355]},"eco_office_v3":{"file":"eco_office_v3.png","width":1254,"height":1254,"crop":{"x":163,"y":85,"w":928,"h":1122},"foot":[627.201,1205.759],"door":[865.285,1086.716]},"eco_share_v3":{"file":"eco_share_v3.png","width":1254,"height":1254,"crop":{"x":137,"y":164,"w":982,"h":984},"foot":[625.922,1148.162],"door":[876.797,1036.795]},"eco_bio_v3":{"file":"eco_bio_v3.png","width":1254,"height":1254,"crop":{"x":94,"y":140,"w":1084,"h":1011},"foot":[785.919,1146.883],"door":[947.196,1087.995]},"eco_purifier_v3":{"file":"eco_purifier_v3.png","width":1254,"height":1254,"crop":{"x":110,"y":91,"w":1091,"h":1094},"foot":[706.554,1085.437],"door":[1073.926,904.962]},"eco_water_v3":{"file":"eco_water_v3.png","width":1254,"height":1254,"crop":{"x":91,"y":341,"w":1070,"h":659},"foot":[920.323,984.315],"door":[1121.277,903.683]},"eco_solarfarm_v3":{"file":"eco_solarfarm_v3.png","width":1254,"height":1254,"crop":{"x":57,"y":187,"w":1126,"h":962},"foot":[670.89,1143.648],"door":[1058.376,687.192]},"eco_windfarm_v3":{"file":"eco_windfarm_v3.png","width":1254,"height":1254,"crop":{"x":221,"y":18,"w":771,"h":1194},"foot":[790.02,1205.094],"door":[907.896,1148.664]},"eco_hydrogen_v3":{"file":"eco_hydrogen_v3.png","width":1330,"height":1182,"crop":{"x":129,"y":42,"w":1098,"h":1090},"foot":[517.37,1126.446],"door":[1067.99,976.332]},"eco_stop_v3":{"file":"eco_stop_v3.png","width":1254,"height":1254,"crop":{"x":129,"y":164,"w":971,"h":939},"foot":[818.862,1101.012],"door":[551.76,963.072]}};
+-  const rearVariants={apt:'b_apt',house4a:'b_house1',police:'b_police',fire:'b_fire',school3:'b_school',hospital:'b_hospital'};
++  const rearVariants={apt:'b_apt',house4a:"city-landscape-houseback",police:'b_police',fire:'b_fire',school3:'b_school',hospital:'b_hospital'};
++  images["city-landscape-houseback"]={"file":"city-landscape-houseback.png","width":416,"height":403,"crop":{"x":0,"y":0,"w":416,"h":403},"foot":[208,397.358],"renderRatio":0.9464285714285714};
+   Object.assign(images,{"eco_solarfarm_v3_rear":{"file":"eco_solarfarm_v3_rear.png","width":1254,"height":1254,"crop":{"x":17,"y":146,"w":1228,"h":1030},"foot":[344,1174]},"eco_windfarm_v3_rear":{"file":"eco_windfarm_v3_rear.png","width":1254,"height":1254,"crop":{"x":237,"y":24,"w":757,"h":1171},"foot":[462,1193]},"eco_hydrogen_v3_rear":{"file":"eco_hydrogen_v3_rear.png","width":1254,"height":1254,"crop":{"x":60,"y":100,"w":1148,"h":1065},"foot":[628,1163]},"eco_bio_v3_rear":{"file":"eco_bio_v3_rear.png","width":1254,"height":1254,"crop":{"x":71,"y":131,"w":1085,"h":998},"foot":[466,1125]},"eco_water_v3_rear":{"file":"eco_water_v3_rear.png","width":1254,"height":1254,"crop":{"x":128,"y":203,"w":1000,"h":839},"foot":[554,1026]},"eco_purifier_v3_rear":{"file":"eco_purifier_v3_rear.png","width":1254,"height":1254,"crop":{"x":81,"y":71,"w":1083,"h":1068},"foot":[647,1138]},"mart_rear":{"file":"mart_rear.png","width":1254,"height":1254,"crop":{"x":100,"y":47,"w":1051,"h":1166},"foot":[541,1212]},"eco_share_v3_rear":{"file":"eco_share_v3_rear.png","width":1254,"height":1254,"crop":{"x":135,"y":161,"w":984,"h":993},"foot":[625,1153]},"eco_civic_v3_rear":{"file":"eco_civic_v3_rear.png","width":1254,"height":1254,"crop":{"x":160,"y":84,"w":935,"h":1091},"foot":[626,1174]},"eco_office_v3_rear":{"file":"eco_office_v3_rear.png","width":1254,"height":1254,"crop":{"x":161,"y":82,"w":931,"h":1130},"foot":[626,1210]},"eco_stop_v3_rear":{"file":"eco_stop_v3_rear.png","width":1254,"height":1254,"crop":{"x":161,"y":166,"w":956,"h":945},"foot":[439,1107]},"cityhall_rear":{"file":"cityhall_rear.png","width":1254,"height":1254,"crop":{"x":34,"y":24,"w":1187,"h":1206},"foot":[627,1230]},"rec6_rear":{"file":"rec6_rear.png","width":1254,"height":1254,"crop":{"x":172,"y":239,"w":910,"h":775},"foot":[627,1010]}});
+   Object.assign(rearVariants,{"eco_solarfarm_v3":"eco_solarfarm_v3_rear","eco_windfarm_v3":"eco_windfarm_v3_rear","eco_hydrogen_v3":"eco_hydrogen_v3_rear","eco_bio_v3":"eco_bio_v3_rear","eco_water_v3":"eco_water_v3_rear","eco_purifier_v3":"eco_purifier_v3_rear","mart":"mart_rear","eco_share_v3":"eco_share_v3_rear","eco_civic_v3":"eco_civic_v3_rear","eco_office_v3":"eco_office_v3_rear","eco_stop_v3":"eco_stop_v3_rear","cityhall":"cityhall_rear","rec6":"rec6_rear"});
+   images["s_recycle_rear"]={"file":"s_recycle_rear.png","width":1254,"height":1254,"crop":{"w":758,"h":853,"y":208,"x":251},"foot":[789,1060]};rearVariants["s_recycle"]="s_recycle_rear";
+@@ -89,7 +90,7 @@
+       if(art?.mirror)orientation.flip=!orientation.flip;
+       const n=b.n||d.n||1,crop=art?art.crop:{x:0,y:0,w:meta.w,h:meta.h};
+       const foot=art?art.foot:[meta.ax*meta.w,meta.ay*meta.h],rawDoor=art?.door||(doors[frontName]||[.56,.91]).map((f,i)=>f*(i?(art?.height||meta.h):(art?.width||meta.w)));
+-      let w=n*128*(style.fill||.88),h=w*crop.h/crop.w;
++      let w=n*128*(style.fill||.88),h=w*(art?.renderRatio||crop.h/crop.w);
+       const maxHeight=style.maxHeight||n*64*2.6;if(h>maxHeight){w*=maxHeight/h;h=maxHeight;}
+       const fill=w/(n*128),center=P(b.r+n/2,b.c+n/2),ground={x:center.x,y:center.y+n*64*fill/2};
+       const ax=(foot[0]-crop.x)/crop.w,ay=(foot[1]-crop.y)/crop.h;
+@@ -117,7 +118,7 @@
+       C.restore();return true;
+     }
+     function photoFrame(b,n,photo,flip){
+-      const base=n*.92,center=P(b.r+n/2,b.c+n/2);
++      const base=n*(photo.lotScale||.92),center=P(b.r+n/2,b.c+n/2);
+       const w=photo.width*128*base/photo.baseWidth,h=photo.height*64*base/photo.baseHeight;
+       const x=flip?photo.width-photo.foot[0]:photo.foot[0];
+       return{x:center.x-w*x/photo.width,y:center.y+32*base-h*photo.foot[1]/photo.height,w,h};
+@@ -128,9 +129,11 @@
+       const [u,v]=photo.gate;
+       const points=[at(entrance,1),at(u,.985),at(u,v)];
+       C.save();
++      if(!photo.noGate){
+       C.lineJoin='round';C.lineCap='butt';C.beginPath();
+       for(const [i,p] of points.entries()){if(i)C.lineTo(p.x,p.y);else C.moveTo(p.x,p.y);}
+       C.strokeStyle='#c1b59b';C.lineWidth=8*z;C.stroke();C.strokeStyle='#e1d5bb';C.lineWidth=6*z;C.stroke();
++      }
+       const p=screen(rect);
+       if(flip){C.translate(p.x+rect.w*z,p.y);C.scale(-1,1);C.drawImage(img,0,0,rect.w*z,rect.h*z);}
+       else C.drawImage(img,p.x,p.y,rect.w*z,rect.h*z);
+@@ -145,7 +148,7 @@
+       const fallback={x:left,y:top,w:Math.max(...xs)-left,h:Math.max(...ys)-top};
+       const entry=(type==='eco_tramstop' && M.stationTrackEntry(B.state(),b,B.env)) || b.entry||b.eco?.entry||'c+';
+       const orientation=facing(entry,B.rotation?B.rotation():B.state()?.eco?.viewRotation||0);
+-      const photo=type==='eco_tramstop' ? null : photoArt[type]?.[orientation.rear?1:0] || photoArt[type]?.[0];
++      const photo=type==='eco_recycler' ? null : photoArt[type]?.[orientation.rear?1:0] || photoArt[type]?.[0];
+       const flip=orientation.flip!==!!photo?.flip;
+       const rect=photo?photoFrame(b,n,photo,flip):fallback;
+       const visible=B.viewport?.(),origin=screen(rect);
+@@ -154,6 +157,17 @@
+       const entrance=siteEntrance(entry,clamp(offset,0,n-1),n);
+       function at(u,v,h=0){const [r,c]=siteGrid(entry,u,v),p=screen(P(b.r+r*n,b.c+c*n));return{x:p.x,y:p.y-h*z};}
+       C.save();
++      if(type==='eco_tramstop'&&M.stationTrackEntry(B.state(),b,B.env)){
++        function apron(u0,u1,v0,v1,color,height=0){
++          const points=[[u0,v0],[u1,v0],[u1,v1],[u0,v1]].map(([u,v])=>at(u,v,height));
++          C.beginPath();
++          points.forEach((p,i)=>i?C.lineTo(p.x,p.y):C.moveTo(p.x,p.y));
++          C.closePath();C.fillStyle=color;C.fill();
++        }
++        apron(.035,.965,.82,1,'#c8d3cc');
++        apron(.13,.87,.902,.978,'#e9d28d');
++        apron(.035,.965,.979,1,'#f0f2e5');
++      }
+       const renderedPhoto=photo&&drawPhoto(photo,rect,flip,at,entrance,z);
+       if(!renderedPhoto&&!siteDesigns.draw(type,{ctx:C,at,scale:z,entrance}))drawLocalFacility(type,C,z,at,entrance);
+       const key=b.k||b.key;
+diff --git a/eco-model.js b/eco-model.js
+index 63d7f9e..f0ad160 100644
+--- a/eco-model.js
++++ b/eco-model.js
+@@ -57,7 +57,7 @@
+   item('eco_smartfarm', '스마트팜', 'building', 65, 2, 'b_aigreen', '🌱', '환경을 자동으로 조절해 작물을 기릅니다. 전기와 물이 연결되면 매초 예산 2를 얻습니다.');
+   item('eco_evcharge', '전기차 충전소', 'building', 45, 1, 's_busstop', '🔌', '태양광 발전소 또는 풍력 발전소와 전기 공급 경로를 연결하면 운영합니다.');
+   item('eco_h2charge', '수소차 충전소', 'building', 55, 1, 'warehouse', '🫧', '수소 발전소와 수소 공급 경로를 연결하면 운영하는 수업용 모형입니다.');
+-  item('eco_rain', '빗물저장시설', 'building', 30, 1, 'eco_water_v3', '🌧️', '빗물을 모아 청소와 물주기에 쓸 물을 공급합니다.');
++  item('eco_rain', '빗물저장시설', 'building', 30, 2, 'eco_water_v3', '🌧️', '네 칸을 사용하는 독립 시설입니다. 빗물을 모아 청소와 물주기에 공급합니다.');
+   item('eco_repair', '수리센터', 'building', 30, 1, 'fac_wood', '🛠️', '고장 난 물건을 고쳐서 버리는 물건을 줄입니다.');
+   item('eco_resident', '주민센터', 'building', 35, 1, 'b_multi', '🤝', '주민이 모여 동네 문제를 토의하고 해결책을 제안합니다.');
+   item('eco_plaza', '광장', 'building', 25, 2, 'z_pav', '🗣️', '주민이 만나고 이야기를 나누는 열린 공간입니다.');
+@@ -409,7 +409,9 @@
+       if (!inside(cell.r, cell.c, currentEnv)) continue;
+       const hasLine = !!lines[keyOf(cell.r, cell.c)];
+       if (mode === 'tram' ? !hasLine : !onRoad(S, cell.r, cell.c, currentEnv)) continue;
+-      const score = (hasLine ? 4 : 0) + (entry === details.entry ? 1 : 0);
++      const along = entry[0]==='c' ? [1,0] : [0,1];
++      const through = mode==='tram' ? [1,-1].filter(sign=>lines[keyOf(cell.r+along[0]*sign,cell.c+along[1]*sign)]).length : 0;
++      const score = (hasLine ? 4 : 0) + through*3 + (entry === details.entry ? 1 : 0);
+       if (score > bestScore) { best = entry; bestScore = score; }
+     }
+     return best;
+@@ -535,6 +537,16 @@
+       return success(check.id === 'eco_tree' ? '나무를 심었습니다.' : CATALOG[check.id].label + ' 배치를 완료했습니다.', { key: key, uid: b.eco.uid, cost: check.cost });
+     });
+   }
++  function expandRainwaterLots(S, env) {
++    for(const [key,b] of Object.entries(S.b||{})){
++      const size=CATALOG.eco_rain.n;
++      if(typeId(b)!=='eco_rain'||(b.n||1)>=size)continue;
++      const p=parseKey(key);
++      if(!p||!canBuild(S,'eco_rain',p.r,p.c,env,size,key).ok)continue;
++      b.n=size;
++      normalizeEntrance(b);
++    }
++  }
+   function move(S, key, r, c, env) {
+     return edit(S, function (D) {
+       var found = resolve(D, key);
+@@ -542,10 +554,12 @@
+       if (found.b.type === 'hall') return fail('기본 시청은 중앙 위치를 유지합니다.');
+       var d = descriptor(found.b.type);
+       if (!d) return fail('이 기존 시설은 새 설계 도구에서 옮길 수 없습니다.');
+-      var check = canBuild(D, d.id, r, c, env, found.b.n || d.n, found.key);
++      var n = d.id==='eco_rain' ? d.n : found.b.n || d.n;
++      var check = canBuild(D, d.id, r, c, env, n, found.key);
+       if (!check.ok) return check;
+       var next = keyOf(r, c);
+       if (next !== found.key) { delete D.b[found.key]; D.b[next] = found.b; }
++      found.b.n=check.n;
+       normalizeEntrance(found.b);
+       return success('시설을 옮겼습니다.', { key: next, uid: found.b.eco.uid });
+     });
+@@ -579,9 +593,23 @@
+     kind = KINDS[kind] || kind;
+     if (kind === 'mountain' && !erase) return fail('산 타일은 새로 배치할 수 없습니다.');
+     return edit(S, function (D) {
+-      if (['road', 'walk', 'bike', 'bus', 'tram', 'conserve', 'river', 'mountain'].indexOf(kind) < 0) return fail('올바른 경로·구역 도구를 선택해 주세요.');
++      if (!(kind==='eraseAll'&&erase) && ['road','walk','bike','bus','tram','conserve','river','mountain'].indexOf(kind)<0) return fail('올바른 경로·구역 도구를 선택해 주세요.');
+       if (!inside(r, c, env)) return fail('지도 안을 선택해 주세요.');
+       var key = keyOf(r, c), isConserve = kind === 'conserve';
++      if(kind==='eraseAll'){
++        let refund=0,changed=false;
++        for(const layer of ['road','walk','bike','bus','tram','river','conserve']){
++          const map=layer==='road'?D.roads:layer==='conserve'?D.eco.conservation.cells:D.eco.paths[layer];
++          const paid=layer==='conserve'?D.eco.conservation.paid:D.eco.paidPaths[layer];
++          if(!map?.[key])continue;
++          changed=true;
++          refund+=Math.max(0,Number(paid?.[key])||0);
++          delete map[key];
++          if(paid)delete paid[key];
++        }
++        D.money+=refund;
++        return success(changed?'선택한 칸의 경로와 구역을 지웠습니다.':'',{key,kind,refund,changed});
++      }
+       var isTerrain = kind === 'river' || kind === 'mountain';
+       var map = isConserve ? D.eco.conservation.cells : kind === 'road' ? D.roads : D.eco.paths[kind];
+       var paid = isConserve ? D.eco.conservation.paid : D.eco.paidPaths[kind];
+@@ -958,7 +986,7 @@
+     population:population, tileTerrain:tileTerrain, productionIncome:productionIncome, isPassiveHome:isPassiveHome,
+     incomeRate: incomeRate, collectIncome: collectIncome,
+     buildingList: buildingList, entryCell: entryCell, entryAccess: entryAccess, stopRoadEntry: stopRoadEntry, stationTrackEntry: stationTrackEntry, entryConnections: entryConnections, occupiedCells: occupiedCells, syncEntrances: syncEntrances, canBuild: canBuild, place: place, move: move, remove: remove,
+-    resizePark: resizePark, paint: paint, applyUpgrade: applyUpgrade, removeUpgrade: removeUpgrade, reuse: reuse,
++    resizePark: resizePark, expandRainwaterLots: expandRainwaterLots, paint: paint, applyUpgrade: applyUpgrade, removeUpgrade: removeUpgrade, reuse: reuse,
+     setInfo: setInfo, addLink: addLink, removeLink: removeLink, findRoute: findRoute, availableArea: availableArea,
+     ageInfo:ageInfo, advanceTime:advanceTime, pendingAgeAlerts:pendingAgeAlerts, acknowledgeAgeAlert:acknowledgeAgeAlert,
+     separateNetworks:separateNetworks,connectSupply:connectSupply,computeSupplies:computeSupplies,supplyStatus:supplyStatus,useWater:useWater,
+diff --git a/eco-photo-assets.js b/eco-photo-assets.js
+index 7c49c2b..86cec48 100644
+--- a/eco-photo-assets.js
++++ b/eco-photo-assets.js
+@@ -6,14 +6,17 @@
+ })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+   'use strict';
+   return {
+-    "eco_lakepark": [{"name":"city-access-lakepark","file":"city-access-lakepark.png","width":512,"height":341,"baseWidth":509,"baseHeight":290,"foot":[256,331],"gate":[0.58,0.94]}],
+-    "eco_park": [{"name":"city-access-ecopark","file":"city-access-ecopark.png","width":512,"height":341,"baseWidth":509,"baseHeight":303,"foot":[256,333],"gate":[0.7,0.94]}],
++    "eco_tramstop": [{"name":"city-landscape-tramfront","file":"city-landscape-tramfront.png","width":512,"height":170,"baseWidth":504.32,"baseHeight":145,"foot":[230.4,167.45],"gate":[0.57,0.94],"lotScale":0.88,"noGate":true},{"name":"city-landscape-tramrear","file":"city-landscape-tramrear.png","width":512,"height":247,"baseWidth":504.32,"baseHeight":175,"foot":[230.4,219.83],"gate":[0.54,0.94],"lotScale":0.88,"noGate":true}],
++    "eco_school": [{"name":"city-landscape-school","file":"city-landscape-school.png","width":512,"height":256,"baseWidth":504.32,"baseHeight":214,"foot":[256,250.88],"gate":[0.53,0.95],"lotScale":0.97}],
++    "eco_repair": [{"name":"city-landscape-repair","file":"city-landscape-repair.png","width":512,"height":256,"baseWidth":504.32,"baseHeight":182,"foot":[250.88,251.648],"gate":[0.62,0.94],"lotScale":0.92}],
++    "eco_resident": [{"name":"city-landscape-resident","file":"city-landscape-resident.png","width":512,"height":260,"baseWidth":504.32,"baseHeight":197,"foot":[256,256.36],"gate":[0.56,0.95],"lotScale":0.94}],
++    "eco_lakepark": [{"name":"city-access-lakepark","file":"city-access-lakepark.png","width":512,"height":341,"baseWidth":509,"baseHeight":321,"foot":[256,331],"gate":[0.58,0.94],"lotScale":0.985}],
++    "eco_park": [{"name":"city-access-ecopark","file":"city-access-ecopark.png","width":512,"height":341,"baseWidth":509,"baseHeight":321,"foot":[256,333],"gate":[0.7,0.94],"lotScale":0.985}],
+     "eco_library": [{"name":"city-access-library","file":"city-access-library.png","width":512,"height":341,"baseWidth":509,"baseHeight":233,"foot":[256,331],"gate":[0.55,0.94]}],
+     "eco_camp": [{"name":"city-access-camp","file":"city-access-camp.png","width":512,"height":341,"baseWidth":509,"baseHeight":277,"foot":[256,327],"gate":[0.56,0.94]}],
+     "eco_rain": [{"name":"city-access-rain","file":"city-access-rain.png","width":512,"height":341,"baseWidth":509,"baseHeight":250,"foot":[256,330],"gate":[0.56,0.94]}],
+     "eco_recycler": [{"name":"city-access-recycler","file":"city-access-recycler.png","width":512,"height":341,"baseWidth":509,"baseHeight":250,"foot":[256,323],"gate":[0.58,0.94]}],
+     "eco_plaza": [{"name":"city-access-plaza","file":"city-access-plaza.png","width":512,"height":341,"baseWidth":509,"baseHeight":292,"foot":[256,329],"gate":[0.55,0.94]}],
+-    "eco_tramstop": [{"name":"city-access-tramstop","file":"city-access-tramstop.png","width":512,"height":341,"baseWidth":509,"baseHeight":255,"foot":[256,322],"gate":[0.55,0.94]}],
+     "eco_urbanforest": [{"name":"city-photo-urbanforest-front","file":"city-photo-urbanforest-front.webp","width":400,"height":396,"baseWidth":389,"baseHeight":266.0,"foot":[205.0,395],"gate":[0.73,0.92]},{"name":"city-photo-urbanforest-rear","file":"city-photo-urbanforest-rear.webp","width":400,"height":370,"baseWidth":391,"baseHeight":264.8,"foot":[198.0,369],"gate":[0.73,0.92]}],
+     "eco_care": [{"name":"city-photo-care-front","file":"city-photo-care-front.webp","width":250,"height":158,"baseWidth":246,"baseHeight":107.5,"foot":[123.0,158],"gate":[0.55,0.92]},{"name":"city-photo-care-rear","file":"city-photo-care-rear.webp","width":250,"height":159,"baseWidth":248,"baseHeight":112.0,"foot":[121.0,159],"gate":[0.55,0.92]}],
+     "eco_sportspark": [{"name":"city-photo-sportspark-front","file":"city-photo-sportspark-front.webp","width":400,"height":315,"baseWidth":398,"baseHeight":280.8,"foot":[202.0,314],"gate":[0.73,0.92]},{"name":"city-photo-sportspark-rear","file":"city-photo-sportspark-rear.webp","width":400,"height":315,"baseWidth":398,"baseHeight":280.8,"foot":[200.5,314],"gate":[0.73,0.92]}],
+diff --git a/eco-project.css b/eco-project.css
+index 1901b82..819b1c9 100644
+--- a/eco-project.css
++++ b/eco-project.css
+@@ -179,3 +179,39 @@ dialog.eco-share-dialog {width:min(660px,calc(100% - 28px))}
+ .eco-stat-list li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 11px;border:1px solid #d4e2d9;border-radius:9px;background:#f4f8f5}
+ .eco-stat-list li small{display:block;color:#4e6958}
+ .eco-stat-list li b{white-space:nowrap;font-variant-numeric:tabular-nums}
++
++/* Keep the facility list reachable on small or short screens. */
++.app{--eco-sidebar-width:184px}
++.app>.bottom{gap:5px;padding:6px}
++.bottom .traywrap{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:5px;overflow:hidden}
++.bottom .eco-categories{display:block;min-width:0}
++.bottom .eco-category-select,.bottom .eco-tools summary{box-sizing:border-box;width:100%;min-height:40px;border:1px solid #c2d1c5;border-radius:8px;background:#f5f9f5;color:#243a30;font-family:inherit;font-size:13px;font-weight:700}
++.bottom .eco-category-select{font-family:inherit;font-size:13px;font-weight:700;padding:3px 24px 3px 8px;cursor:pointer}
++.bottom .eco-tools summary{padding:9px 8px;cursor:pointer}
++.bottom .eco-category-select:focus-visible,.bottom .eco-tools summary:focus-visible,.bottom .eco-tray:focus-visible{outline:2px solid #276ca4;outline-offset:-2px}
++.bottom .eco-tray{min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;padding:1px 4px 3px 0;gap:4px}
++.bottom .eco-card{grid-template-columns:39px minmax(0,1fr);grid-template-rows:auto auto;gap:1px 6px;min-height:48px;padding:4px}
++.bottom .eco-card img,.bottom .eco-card .eco-art-symbol{grid-row:1/3;width:38px;height:35px;max-width:38px;font-size:24px;line-height:35px}
++.bottom .eco-card-kind{display:none}
++.bottom .eco-card-name{font-size:12px}
++.bottom .eco-tools .eco-controls{max-height:min(24dvh,150px);overflow:auto;margin-top:4px;padding:2px}
++.bottom .eco-feedback{max-height:28px}
++@media(max-width:700px){
++  .app>.bottom{width:min(164px,47vw);padding:4px;gap:4px}
++  .bottom .eco-card{grid-template-columns:33px minmax(0,1fr);gap:1px 4px}
++  .bottom .eco-card img,.bottom .eco-card .eco-art-symbol{width:32px;max-width:32px}
++  .bottom .eco-category-select{padding-left:5px;font-size:12px}
++}
++
++.bottom .eco-categories{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;align-items:center}
++.bottom .eco-erase-tool{appearance:none;min-height:40px;padding:3px 6px;font:700 11px "Malgun Gothic",sans-serif;border:1px solid #d4a89e;border-radius:8px;background:#fff4ef;color:#833b31;white-space:nowrap;cursor:pointer}
++.bottom .eco-erase-tool[aria-pressed=true]{border-color:#983d30;background:#983d30;color:#fff}
++.bottom .eco-erase-tool:focus-visible{outline:2px solid #276ca4;outline-offset:-2px}
++@media(max-width:350px){.bottom .eco-erase-tool{font-size:10px;padding-inline:4px}}
++
++.bottom .eco-sidebar-top{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;gap:4px;flex:0 0 auto}
++.bottom .eco-sidebar-top .eco-erase-tool{padding-inline:7px}
++.bottom .eco-categories{display:block}
++.app.eco-menu-collapsed .eco-sidebar-top{grid-template-columns:1fr}
++.app.eco-menu-collapsed .eco-sidebar-top .eco-erase-tool{display:none}
++@media(max-width:350px){.bottom .eco-sidebar-top .eco-erase-tool{padding-inline:4px}.bottom .eco-sidebar-toggle{font-size:10px}}
+diff --git a/eco-site-designs.js b/eco-site-designs.js
+index 673ab80..4288c3f 100644
+--- a/eco-site-designs.js
++++ b/eco-site-designs.js
+@@ -361,11 +361,109 @@
+     ]);
+   }
+ 
++  function tree(d,u,v,tall,color){
++    d.oval(u+.013,v+.012,.054,.043,'rgba(35,53,32,.2)');
++    d.box(u-.008,v-.008,u+.008,v+.008,0,tall,['#a38c60','#6b523b','#896b49']);
++    d.cylinder(u,v,.046,.039,tall-5,tall+8,[color,'#375f46','#56805a']);
++    d.cylinder(u-.018,v+.012,.031,.029,tall-2,tall+12,['#82a26d','#48694c','#5f8658']);
++  }
++
++  function lakePark(d) {
++    d.lot('#8daa76','#667f5d');
++    const waterOutline=roundRect(.09,.12,.9,.84,.17);
++    d.fill(waterOutline,'#c7be9c');d.line(waterOutline,'#e3dbc0',2.2,true);
++    d.fill(roundRect(.12,.154,.866,.81,.153),'#548a9b');
++    d.fill(roundRect(.155,.191,.828,.771,.132),'#397e98');
++    d.fill(roundRect(.228,.232,.76,.735,.148),'#31758e');
++    for(const [u,v,width]of [[.31,.37,.16],[.48,.44,.19],[.25,.54,.12],[.54,.62,.14],[.36,.67,.08]]){
++      d.line([[u,v],[u+width,v]],'rgba(186,223,214,.63)',1.45);
++      d.line([[u+.015,v+.021],[u+width*.62,v+.021]],'rgba(161,207,209,.42)',.75);
++    }
++    d.gate(.81,.17,'#d8cab0');
++    d.box(.56,.66,.696,.865,1,4,['#b99163','#7e6348','#aa875b']);
++    for(let v=.678;v<.85;v+=.027)d.line([[.566,v,4.1],[.69,v,4.1]],'#dfba87',.7);
++    for(const u of [.56,.696]){
++      d.line([[u,.67,12],[u,.864,12]],'#ba9366',1.45);
++      for(const v of [.675,.74,.808,.861])d.line([[u,v,4],[u,v,12]],'#977755',1.25);
++    }
++    d.features([[.18,.15,()=>tree(d,.18,.15,21,'#85a55f')],[.81,.21,()=>tree(d,.81,.21,26,'#72955f')],
++      [.102,.69,()=>tree(d,.102,.69,20,'#7fa86b')],[.845,.84,()=>tree(d,.845,.84,23,'#6e975f')],
++      [.283,.874,()=>d.bench(.235,.869,.105)]]);
++  }
++
++  function ecologyPark(d){
++    d.lot('#789368','#597759');
++    for(const [u,v,rx,ry,color]of [[.2,.27,.15,.18,'#93a873'],[.61,.27,.22,.14,'#82965f'],[.73,.68,.17,.16,'#9ea168'],[.31,.66,.22,.18,'#7d9f6d']])d.oval(u,v,rx,ry,color);
++    const stream=[[.48,.065],[.57,.18],[.52,.29],[.64,.38],[.69,.49],[.59,.63],[.72,.77],[.696,.914]];
++    d.line(stream,'#9aa175',14);d.line(stream,'#467883',9);d.line(stream,'#78a8a2',3.2);
++    const trail=[[.22,.08,3],[.29,.23,3],[.23,.39,3],[.38,.51,3],[.43,.67,3],[.34,.82,3],[.41,.94,3]];
++    d.line(trail,'#876c50',12);d.line(trail,'#c8aa76',8);
++    for(let i=0;i<trail.length-1;i++){
++      const [u,v,z]=trail[i],[x,y]=trail[i+1];
++      for(let j=1;j<4;j++){
++        const q=j/4,a=u+(x-u)*q,b=v+(y-v)*q;
++        d.line([[a-.016,b+.009,z],[a+.016,b-.009,z]],'#947754',.9);
++      }
++    }
++    d.gate(.91,.12,'#c7ac83',.41);
++    const patches=[];
++    for(let i=0;i<23;i++){
++      const v=.15+(i%12)*.061,u=i%2?.768+(i%3)*.028:.08+(i%3)*.034;
++      const tint=['#c5a865','#d3cb78','#ab9bb6','#becd89'][i%4];
++      patches.push([u,v,()=>{for(let j=0;j<4;j++){const a=u+(j-1.5)*.011,b=v+j*.007;d.line([[a,b,0],[a+.01,b-.005,5+j%3]],'#728c57',1);d.oval(a+.01,b-.005,.009,.007,tint,5+j%3);}}]);
++    }
++    d.features(patches.concat([[.15,.24,()=>tree(d,.15,.24,25,'#799e6d')],[.84,.34,()=>tree(d,.84,.34,28,'#779664')],[.20,.72,()=>tree(d,.20,.72,23,'#8ba266')]]));
++  }
++
++  function recycler(d){
++    const wall=['#c1cdce','#596971','#839496'],trim=['#d5dfdc','#5e737b','#9baaae'];
++    d.lot('#a9b6ad','#6a8176');
++    d.rect(.06,.08,.94,.96,'#b7bcb4');
++    d.gate(.71,.48,'#c7ccc3');
++    for(const u of [.14,.28,.42,.56,.70,.84])d.line([[u,.695],[u,.93]],'#d9bf68',1.15);
++    d.line([[.08,.695],[.92,.695]],'#e5b94f',1.45);
++    function shed(){
++      d.box(.07,.096,.93,.66,0,5,trim);
++      d.box(.09,.12,.91,.638,5,50,wall);
++      if(d.frontFacing([.91,.64],[.09,.64])){
++        for(const u of [.13,.41,.68]){
++          d.face(u,u+.187,.640,6,36,'#324a56');
++          d.face(u,u+.187,.642,28,36,'#607b83');
++          for(let i=0;i<6;i++)d.face(u+.006,u+.18,.645,8+i*3.4,9+i*3.4,'#789498');
++          d.face(u-.014,u+.201,.65,36,41,'#bfd0ce');
++          d.line([[u-.02,.65,5],[u-.02,.65,27]],'#e0b644',2.7);
++        }
++        d.face(.113,.87,.642,43,48,'#536e77');
++        for(let i=0;i<10;i++)d.face(.13+i*.072,.18+i*.072,.645,43.5,47,'#99bec0');
++      }
++      for(const u of [.09,.91]){
++        const edge=u<.5?[[u,.638],[u,.12]]:[[u,.12],[u,.638]];
++        if(!d.frontFacing(...edge))continue;
++        for(const v of [.19,.30,.41,.52])d.fill([[u,v,23],[u,v+.065,23],[u,v+.065,32],[u,v,32]],'#87a9ad');
++      }
++      d.box(.072,.102,.928,.657,47,52,trim);
++      for(const v of [.106,.289,.472]){
++        const ridge=v+.131;
++        d.roofFace([[.075,v,52],[.925,v,52],[.925,ridge,67],[.075,ridge,67]],'#9faeb1');
++        d.roofFace([[.075,ridge,67],[.925,ridge,67],[.925,v+.183,52],[.075,v+.183,52]],'#627f87');
++        for(let i=0;i<14;i++){const u=.098+i*.061;d.line([[u,v,52],[u,ridge,67]],'#bbc6c7',.8);}
++        d.line([[.077,ridge,67],[.924,ridge,67]],'#d1dcda',1.3);
++      }
++    }
++    const stock=[[.14,.78,'#44846a'],[.23,.82,'#5989a6'],[.34,.78,'#a79068'],[.72,.8,'#9d9878'],[.82,.85,'#b5a27d']];
++    d.features([[.50,.40,shed],...stock.map(([u,v,color])=>[u,v,()=>{
++      d.box(u,v,u+.056,v+.07,0,10,[color,'#4f615a','#728170']);
++      for(const x of [u+.012,u+.045])d.line([[x,v,10],[x,v+.07,10]],'#bec5a9',.8);
++    }])]);
++  }
++
+   function tramStop(d) {
+     const deck = ['#dce2dd','#82908b','#a7b4ac'];
+     const steel = ['#496669','#29454d','#749394'];
+     d.lot('#b6c3b8','#85968d');
+-    d.box(.04,.50,.96,.99,0,4,deck);
++    d.box(.12,.50,.88,.998,0,4,deck);
++    d.fill([[.018,.50,0],[.12,.50,4],[.12,.998,4],[.018,.998,0]],'#c9d1cb');
++    d.fill([[.88,.50,4],[.982,.50,0],[.982,.998,0],[.88,.998,4]],'#c9d1cb');
+     d.fill([[.40,.50,4],[.60,.50,4],[.58,.31,0],[.42,.31,0]],'#dce3dc');
+     for (let i=1;i<10;i++) d.line([[.04+i*.092,.51,4.2],[.04+i*.092,.98,4.2]],'#adbab2',.65);
+     for (const v of [.62,.74,.86]) d.line([[.04,v,4.2],[.96,v,4.2]],'#adbab2',.65);
+@@ -397,7 +495,7 @@
+     }]]);
+   }
+   const designs = new Map([
+-    ['eco_tramstop', tramStop],
++    ['eco_tramstop', tramStop], ['eco_park', ecologyPark], ['eco_lakepark', lakePark], ['eco_recycler', recycler],
+     ['eco_camp', campsite], ['eco_evcharge', evStation], ['eco_h2charge', hydrogenStation],
+     ['eco_rain', rainwater], ['eco_sportspark', sportsPark], ['eco_resident', communityCenter], ['eco_plaza', plaza]
+   ]);
+diff --git a/eco-traffic.js b/eco-traffic.js
+index ae1d3d9..ef5d807 100644
+--- a/eco-traffic.js
++++ b/eco-traffic.js
+@@ -129,16 +129,16 @@
+     var a = line[0], b = line[1], mid = line[2], s = 1 - t;
+     return { x: s * s * a.x + 2 * s * t * mid.x + t * t * b.x, y: s * s * a.y + 2 * s * t * mid.y + t * t * b.y };
+   }
+-  function trackStroke(ctx, lines, color, width, lift) {
++  function trackStroke(ctx, lines, color, width, lift, project) {
+     ctx.beginPath();
+     lines.forEach(function (line) {
+-      var a = line[0], b = line[1], corner = line[2];
++      const [a,b,corner]=line.map(project);
+       ctx.moveTo(a.x, a.y - lift);
+       if (corner) ctx.quadraticCurveTo(corner.x, corner.y - lift, b.x, b.y - lift);
+       else ctx.lineTo(b.x, b.y - lift);
+     });
+     ctx.strokeStyle = color;
+-    ctx.lineWidth = width;
++    ctx.lineWidth = Math.max(.6,width);
+     ctx.stroke();
+   }
+   function drawTramTracks(S, options) {
+@@ -148,37 +148,37 @@
+     if (!ctx || typeof point !== 'function') return;
+     var z = typeof scale === 'function' ? scale() : 1;
+     z = Number.isFinite(z) && z > 0 ? z : 1;
+-    var gap = Math.max(1.3, z * 5.6), reach = gap + 2.9 * z;
+-    var centers = new Map(), beds = [], ties = [], rails = [], buffers = [];
++    // Build the gauge and the joins on the map grid, before applying the view transform.
++    const gap=.074,reach=.147,project=p=>point(p.y,p.x);
++    const centers=new Map(),paved=[],loose=[],ties=[],rails=[],buffers=[];
+     tiles.forEach(function (k) {
+       var p = cell(k);
+-      centers.set(k, point(p.r + .5, p.c + .5));
++      centers.set(k, { x:p.c+.5, y:p.r+.5 });
+     });
+     centers.forEach(function (center, k) {
+       var p = cell(k), arms = [];
++      const shared=road(S,p,options.env),beds=shared?paved:loose;
+       DELTAS.forEach(function (d) {
+         var q = centers.get(key(p.r + d[0], p.c + d[1]));
+         if (q) arms.push(trackArm(center, { x: (center.x + q.x) / 2, y: (center.y + q.y) / 2 }));
+       });
+       var isolated = !arms.length;
+       if (isolated) {
+-        arms.push(trackArm(center, point(p.r + .18, p.c + .5)), trackArm(center, point(p.r + .82, p.c + .5)));
++        arms.push(trackArm(center,{x:p.c+.5,y:p.r+.19}),trackArm(center,{x:p.c+.5,y:p.r+.81}));
+       }
+       arms = arms.filter(function (arm) { return arm.length > 0; });
+       var straight = arms.length === 2 && arms[0].x * arms[1].x + arms[0].y * arms[1].y < -.999;
+       arms.forEach(function (arm) {
+-        if (arms.length > 1 && !straight) arm.inset = Math.min(18 * z, arm.length * .6);
++        if (arms.length > 1 && !straight) arm.inset = Math.min(.17,arm.length*.62);
+         beds.push([trackPoint(arm, arm.inset, 0), trackPoint(arm, arm.length, 0)]);
+         [-gap, gap].forEach(function (offset) {
+           rails.push([trackPoint(arm, arm.inset, offset), trackPoint(arm, arm.length, offset)]);
+         });
+         var run = arm.length - arm.inset;
+-        var count = Math.max(1, Math.round(run / Math.max(4, 10 * z)));
+-        // Slant the sleepers along the cross-axis of the isometric ground plane.
+-        var slant = -.65 * reach * Math.sign(arm.x * arm.y);
+-        for (var i = 0; i < count; i++) {
+-          var distance = arm.inset + run * (i + .5) / count;
+-          ties.push([trackPoint(arm, distance - slant, -reach), trackPoint(arm, distance + slant, reach)]);
++        const count=Math.max(1,Math.round(run/.17));
++        if(!shared)for(let i=0;i<count;i++){
++          const d=arm.inset+run*(i+.5)/count;
++          ties.push([trackPoint(arm,d,-reach),trackPoint(arm,d,reach)]);
+         }
+         if (isolated || arms.length === 1) {
+           var end = isolated ? arm.length : 0;
+@@ -191,7 +191,7 @@
+           var b = arms[j], bed = joinTracks(a, b, 0);
+           beds.push(bed);
+           rails.push(joinTracks(a, b, -gap), joinTracks(a, b, gap));
+-          if (arms.length === 2 && bed[2]) {
++          if (!shared && arms.length === 2 && bed[2]) {
+             var inner = joinTracks(a, b, -reach), outer = joinTracks(a, b, reach);
+             [.24, .5, .76].forEach(function (t) { ties.push([pointOnBend(inner, t), pointOnBend(outer, t)]); });
+           }
+@@ -202,14 +202,16 @@
+     ctx.setLineDash([]);
+     ctx.lineCap = 'round';
+     ctx.lineJoin = 'round';
+-    trackStroke(ctx, beds, '#8e8b78', 2 * reach + 4 * z, 0);
+-    trackStroke(ctx, beds, '#dbd3bb', 2 * reach + 1.8 * z, 0);
+-    trackStroke(ctx, ties, '#8b6c54', Math.max(1, 2.5 * z), 0);
+-    trackStroke(ctx, rails, '#3e4f58', Math.max(1.3, 2.9 * z), 0);
+-    trackStroke(ctx, rails, '#f0f2e9', Math.max(.55, 1.05 * z), .45 * z);
+-    if (buffers.length) {
+-      trackStroke(ctx, buffers, '#4a4d52', Math.max(1.2, 3.2 * z), 0);
+-      trackStroke(ctx, buffers, '#ebbf79', Math.max(.55, 1.2 * z), .3 * z);
++    trackStroke(ctx,loose,'#909586',23*z,0,project);
++    trackStroke(ctx,loose,'#bcb8a8',20*z,0,project);
++    trackStroke(ctx,paved,'#5c6868',20*z,0,project);
++    trackStroke(ctx,paved,'#7a8581',15*z,0,project);
++    trackStroke(ctx,ties,'#87796c',2.05*z,0,project);
++    trackStroke(ctx,rails,'#37474d',2.9*z,0,project);
++    trackStroke(ctx,rails,'#e1e8e5',.95*z,.45*z,project);
++    if(buffers.length){
++      trackStroke(ctx,buffers,'#43474a',3.15*z,0,project);
++      trackStroke(ctx,buffers,'#edbb65',1.2*z,.3*z,project);
+     }
+     ctx.restore();
+   }
+@@ -252,105 +254,164 @@
+     circle(ctx, 2, -15.1, 2, '#edb783', '#a37a4f');
+     ctx.fillStyle = '#6aa64f'; ctx.beginPath(); ctx.arc(2, -15.5, 2.2, Math.PI, Math.PI * 2); ctx.fill();
+   }
+-  function bus(ctx, phase) {
+-    shadow(ctx, 13);
+-    // The roof and end face keep vehicles readable as solid objects at map scale.
+-    ctx.fillStyle = '#b9d9b3'; ctx.strokeStyle = '#326c4c'; ctx.lineWidth = .8;
+-    ctx.beginPath(); ctx.moveTo(-12, -12); ctx.lineTo(-8, -15); ctx.lineTo(14, -15); ctx.lineTo(12, -12); ctx.closePath(); ctx.fill(); ctx.stroke();
+-    ctx.fillStyle = '#43895e'; ctx.beginPath(); ctx.moveTo(12, -12); ctx.lineTo(14, -15); ctx.lineTo(14, -4); ctx.lineTo(12, -1); ctx.closePath(); ctx.fill(); ctx.stroke();
+-    ctx.fillStyle = '#fcfbdf'; ctx.strokeStyle = '#326c4c'; ctx.lineWidth = 1;
+-    roundRect(ctx, -12, -12, 24, 11, 2); ctx.fill(); ctx.stroke();
+-    ctx.fillStyle = '#4caa67'; roundRect(ctx, -11.4, -6, 22.8, 4.4, 1); ctx.fill();
+-    ctx.fillStyle = '#8fd7de';
+-    for (var i = 0; i < 4; i++) ctx.fillRect(-9 + i * 4.5, -10, 3.4, 3.7);
+-    ctx.fillStyle = '#4e8d99'; ctx.fillRect(8, -10, 2.1, 5.4);
+-    ctx.fillStyle = '#f8e996'; ctx.fillRect(10.8, -5.2, 1, 1.7);
+-    [-7.4, 7.4].forEach(function (x) {
+-      circle(ctx, x, -1.4, 2.5, '#35463e'); circle(ctx, x, -1.4, 1.1, '#cbdcd1');
+-      stroke(ctx, [[x, -1.4], [x + Math.cos(phase) * 0.8, -1.4 + Math.sin(phase) * 0.8]], '#fff', 0.5);
+-    });
++  // Model each vehicle in length/width/height coordinates, keeping verticals upright on the map.
++  function vehicleView(ctx, dx, dy, vx, vy) {
++    const along=Math.hypot(dx,dy)||1, across=Math.hypot(vx,vy)||1;
++    const side=vy<0?-1:1, end=dy<0?-1:1;
++    const point=([x,y,h=0])=>[dx*x/along+vx*y/across,dy*x/along+vy*y/across-h];
++    function face(vertices,color){
++      const p=vertices.map(point);
++      if(typeof color==='object'){
++        const lo=Math.max(...p.map(a=>a[1])),hi=Math.min(...p.map(a=>a[1]));
++        const gradient=ctx.createLinearGradient(0,hi,0,Math.max(lo,hi+.1));
++        color.forEach((c,i)=>gradient.addColorStop(i/(color.length-1),c));
++        color=gradient;
++      }
++      ctx.beginPath();p.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
++      ctx.closePath();ctx.fillStyle=color;ctx.fill();
++    }
++    const line=(vertices,color,width)=>stroke(ctx,vertices.map(point),color,width);
++    const sidePanel=(a,b,w,lo,hi,color)=>face([[a,w,lo],[b,w,lo],[b,w,hi],[a,w,hi]],color);
++    const endPanel=(x,a,b,lo,hi,color)=>face([[x,a,lo],[x,b,lo],[x,b,hi],[x,a,hi]],color);
++    const roof=(a,b,w,h,color)=>face([[a,-w,h],[b,-w,h],[b,w,h],[a,w,h]],color);
++    function wheel(x,w,r){
++      const points=[];
++      for(let i=0;i<12;i++){
++        const a=i*Math.PI/6;
++        points.push([x+Math.cos(a)*r,w,r+Math.sin(a)*r]);
++      }
++      face(points,['#3f494b','#192428']);
++      face(points.map(([u,v,h])=>[x+(u-x)*.55,v+.02*side,r+(h-r)*.55]),['#e0e9e7','#86969a']);
++      line([[x-.7,w+.03*side,r],[x+.7,w+.03*side,r]],'#f3f8f3',.52);
++    }
++    function ground(a,b,w,y=0){
++      face([[a,-w+y,0],[b,-w+y,0],[b,w+y,0],[a,w+y,0]],'rgba(29,39,40,.2)');
++    }
++    return {point,face,line,sidePanel,endPanel,roof,wheel,ground,side,end};
++  }
++
++  const carPaint=[
++    ['#e4eaeb','#bccacc','#737f84'],['#a6bac3','#6b8799','#3d5970'],
++    ['#d7a795','#b47665','#754a40'],['#b5c1ae','#7f9581','#536551']
++  ];
++  function hatchback(V,index){
++    const {face,line,sidePanel,endPanel,roof,wheel,ground,side,end}=V;
++    const [light,paint,dark]=carPaint[index%carPaint.length], w=5.65*side,e=end;
++    ground(-13.7,13.7,6.5);
++    wheel(-8.9,w,2.8);wheel(8.35,w,2.8);
++    face([[-13,w,3],[-13,w,8],[-10.7,w,9],[10.6,w,9],[13,w,7.6],[13,w,3]], [light,paint,dark]);
++    endPanel(13*e,-5.1,5.1,2.4,6.8,[paint,dark]);
++    roof(-12.4,12.4,5.35,8.6,[light,paint]);
++    const glass=['#a6c3c9','#476475','#253941'];
++    face([[-10.4,w*.95,8.5],[-6,w*.79,13],[4.6,w*.82,13],[9.1,w*.94,8.5]],glass);
++    face([[4.6,-4.63,13],[4.6,4.63,13],[9.1,5.35,8.5],[9.1,-5.35,8.5]],glass);
++    face([[-10.4,-5.36,8.5],[-10.4,5.36,8.5],[-6,4.49,13],[-6,-4.49,13]],glass);
++    roof(-6,4.6,4.51,13.02,['#f2f4ed',light]);
++    line([[-6.5,w,8.3],[7.3,w,8.3]],'#e1ebea',.65);
++    line([[-1.15,w*.80,12.82],[-.83,w*.95,8.54],[-.83,w,3.65]],dark,.76);
++    line([[5.1,w,8],[6.7,w,8]],'#aab6ba',.58);
++    line([[4.9,w,9.5],[5.2,w*1.17,9.5]],dark,1.38);
++    for(const y of [-4.65,3.25]){
++      endPanel(13.1*e,y,y+1.55,5,6.12,e===1?'#ffefd0':'#f87e63');
++      line([[13.12*e,y+.3,5.72],[13.12*e,y+1.19,5.72]],e===1?'#f8ffff':'#ffb5aa',.51);
++    }
++    endPanel(13.14*e,-1.5,1.5,3.2,3.93,'#dce4df');
+   }
+-  function tram(ctx, dx, dy) {
+-    var length = Math.hypot(dx, dy) || 1, ux = dx / length, uy = dy / length;
+-    var vx = uy < 0 ? ux : -ux, vy = Math.abs(uy);
+-    if (!dy) { ux = dx < 0 ? -1 : 1; vx = 0; vy = 1; }
+-    var rim = '#40384e', w = 6.7;
+-    // Project the length and width onto the ground while keeping the body upright.
+-    function project(v) { return [ux * v[0] + vx * v[1], uy * v[0] + vy * v[1] - v[2]]; }
+-    function face(vertices, color, outline) {
+-      var pts = vertices.map(project);
+-      ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+-      for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+-      ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+-      if (outline) { ctx.strokeStyle = outline; ctx.lineWidth = .85; ctx.stroke(); }
++
++  function lowFloorBus(V){
++    const {face,line,sidePanel,endPanel,roof,wheel,ground,side,end}=V;
++    const w=7.25*side,e=end;
++    ground(-23,23,8.1);
++    wheel(-13.5,w,3.55);wheel(13.1,w,3.55);
++    sidePanel(-22,22,w,3.2,18.3,['#f2f4ed','#c6d6d4','#669283']);
++    sidePanel(-22,22,w,3.35,6.6,['#45a08a','#277161']);
++    sidePanel(-22,22,w,9.4,16.95,['#42636d','#22383e']);
++    for(let i=0;i<7;i++){
++      const a=-20.65+i*5.7;
++      sidePanel(a,a+4.95,w*1.002,10.1,16.0,['#b1cdd0','#6d969b','#3d626b']);
++      line([[a+.35,w*1.005,15.5],[a+4.38,w*1.005,15.5]],'#cee4df',.52);
+     }
+-    function line(vertices, color, weight) { stroke(ctx, vertices.map(project), color, weight); }
+-    function side(a, b, top, base, color) {
+-      face([[a, w, top], [b, w, top], [b, w, base], [a, w, base]], color);
++    if(side===1)for(const a of [-3.6,13.4]){
++      sidePanel(a,a+6.45,w*1.008,3.9,16.4,['#94b8bb','#29484e']);
++      for(const x of [a,a+3.18,a+6.43])line([[x,w*1.01,4],[x,w*1.01,16.5]],'#2a4650',.7);
++      line([[a,w*1.01,6],[a+6.4,w*1.01,6]],'#cee1d8',.65);
+     }
+-    function nose(x, left, right, top, base, color) {
+-      face([[x, left, top], [x, right, top], [x, right, base], [x, left, base]], color);
++    line([[-21.6,w,7.25],[21.5,w,7.25]],'#2b788e',.7);
++    roof(-21.65,21.65,7.15,18.3,['#edf4ed','#bfcbc8']);
++    roof(-10.8,7.8,4.9,19.1,['#d9e4df','#b7c6c4']);
++    roof(-18.2,-12.1,4.1,19.25,['#bbc9c5','#889e9b']);
++    for(let x=-9.6;x<7;x+=2.2)line([[x,-3.8,19.2],[x,3.8,19.2]],'#9bb3ab',.62);
++    endPanel(e*22,-7.1,7.1,3.3,18.1,['#dbe6e4','#76a397','#3a786b']);
++    endPanel(e*22.05,-6.1,6.1,9.15,17.3,['#a5c9cb','#4f7986','#243e49']);
++    if(e===1){
++      endPanel(22.08,-4.35,4.35,14.65,16.45,'#1c373c');
++      for(let x=-3.8;x<4;x+=.8)endPanel(22.12,x,x+.51,15.12,15.68,'#e8c75e');
++      line([[22.11,-5.4,10.1],[22.11,-1.1,12.5]],'#24444c',.62);
+     }
+-    function wagon(front) {
+-      var outer = front * 27, inner = front * 2, cab = front * 25;
+-      var body = '#f6f1e5', purple = '#8c59ad', glass = '#294659';
+-      face([[inner, w, 13], [cab, w, 13], [outer, w, 11], [outer, w, 4], [cab, w, 2.6], [inner, w, 2.6]], body, rim);
+-      side(inner, cab, 6, 3.3, purple);
+-      side(front * 15.4, cab, 12, 7.4, glass);
+-      side(front * 16.3, front * 24.2, 11.3, 8.45, '#a6dbed');
+-      for (var i = 0; i < 3; i++) {
+-        var x = front * (3.2 + i * 4.05), end = x + front * 3.4;
+-        side(x, end, 12, 7.2, glass);
+-        side(x + front * .58, end - front * .48, 11.4, 8.25, '#a6dbed');
++    for(const y of [-6.55,4.89])endPanel(e*22.17,y,y+1.61,4.85,6.85,e===1?'#fff3ce':'#ee8066');
++    line([[e*22.14,-5.9,4.03],[e*22.14,5.9,4.03]],'#284e55',.88);
++  }
++
++  function hydrogenTram(V){
++    const {face,line,sidePanel,endPanel,roof,ground,side,end}=V;
++    const w=6.9*side,e=end;
++    ground(-29.8,29.8,7.1);
++    for(let i=0;i<5;i++){
++      const a=-29+i*11.8,b=a+10.85;
++      const tip=i===0||i===4;
++      if(tip){
++        const outer=i===0?a:b,inner=i===0?b:a,shoulder=outer+(i===0?2.65:-2.65);
++        face([[inner,w,3],[outer,w*.86,3],[outer,w*.86,12.2],[shoulder,w,16.2],[inner,w,16.2]],['#eef3ef','#a7bbbf','#7696a5']);
++        face([[inner,-6.85,16.2],[shoulder,-6.85,16.2],[outer,-5.95,12.2],[outer,5.95,12.2],[shoulder,6.85,16.2],[inner,6.85,16.2]],['#f4f5ef','#bfcacc']);
++        sidePanel(a+.85,b-.85,w,5.5,6.95,['#5fafbc','#296980']);
++      }else{
++        sidePanel(a,b,w,3,16.2,['#f3f4ed','#c9d5d6','#95acb8']);
++        sidePanel(a+.03,b-.03,w*1.003,10.3,14.9,['#a7c7cc','#345a69']);
++        roof(a,b,6.85,16.2,['#f1f4ef','#b4c0c3']);
++        roof(a+2.0,b-1.5,3.1,17,['#cad4d4','#8eacaf']);
++        for(let x=a+2.6;x<b-2;x+=1.1)line([[x,-2.4,17.03],[x,2.4,17.03]],'#a3b8ba',.55);
++        sidePanel(a+.12,b-.12,w*1.002,5.3,6.9,['#70bdc7','#428fa2']);
++      }
++      for(const x of [a+2,a+6.2]){
++        sidePanel(x,x+2.8,w*1.008,9.1,14.18,['#a0c0c4','#4f7482','#294951']);
++        line([[x+1.37,w*1.01,9.1],[x+1.37,w*1.01,14.0]],'#b4ced0',.48);
+       }
+-      line([[front * 12, w, 12], [front * 12, w, 3.2]], '#786582', .55);
+-      line([[front * 15.2, w, 12], [front * 15.2, w, 3.2]], '#786582', .55);
+-      line([[outer, w, 6.7], [cab, w, 5.75]], purple, 1.2);
+-      face([[inner, -w, 13], [cab, -w, 13], [outer, -w, 11], [outer, w, 11], [cab, w, 13], [inner, w, 13]], '#dfd4e8', rim);
+-      line([[inner + front * 1.1, 3, 13], [cab - front, 3, 13]], '#fff8ef', 1.1);
+-      if (front * uy >= 0) {
+-        face([[outer, -w, 11], [outer, w, 11], [outer, w, 4], [outer, w - 1.4, 2.6], [outer, 1.4 - w, 2.6], [outer, -w, 4]], '#734b91', rim);
+-        nose(outer, -w + 1.2, w - 1.2, 10.3, 6.4, glass);
+-        nose(outer, -w + 2, w - 2.4, 9.7, 7.35, '#a6dbed');
+-        nose(outer, -1.7, 1.7, 10.45, 9.45, '#f4c773');
+-        var lamp = front > 0 ? '#fff1a5' : '#ff886d';
+-        nose(outer, -w + 1, -w + 3, 5.9, 4.4, lamp);
+-        nose(outer, w - 3, w - 1, 5.9, 4.4, lamp);
++      if(i<4){
++        sidePanel(b,b+.95,w*.95,3.1,16.0,['#53636d','#2d3b42']);
++        roof(b,b+.95,6.35,16.05,['#a2adb0','#50636b']);
+       }
+     }
+-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+-    ctx.fillStyle = 'rgba(35,44,51,.24)';
+-    ctx.beginPath(); ctx.ellipse(0, .5, 28, 5.6, Math.atan2(uy, ux), 0, Math.PI * 2); ctx.fill();
+-    [-21, -9, 9, 21].forEach(function (x) {
+-      var axle = project([x, w - .7, 1.6]);
+-      circle(ctx, axle[0], axle[1], 1.7, '#303944');
+-      circle(ctx, axle[0], axle[1], .62, '#b4b9c2');
+-    });
+-    var near = uy < 0 ? -1 : 1;
+-    wagon(-near);
+-    face([[-2.7, -w + .8, 12.7], [2.7, -w + .8, 12.7], [2.7, w - .8, 12.7], [-2.7, w - .8, 12.7]], '#756c83', rim);
+-    face([[-2.7, w - .8, 12.7], [2.7, w - .8, 12.7], [2.7, w - .8, 2.8], [-2.7, w - .8, 2.8]], '#494153');
+-    line([[-.9, w - .8, 12.5], [-.9, w - .8, 3]], '#9f92ab', .65);
+-    line([[.9, w - .8, 12.5], [.9, w - .8, 3]], '#9f92ab', .65);
+-    wagon(near);
+-    line([[-11, 0, 13.4], [-5, 0, 13.4]], '#72677f', 2.1);
+-    line([[-11, 0, 14], [-13, 0, 17.1], [-8, 0, 20.5], [-5, 0, 17.2], [-10, 0, 14]], '#55435e', 1.1);
+-    line([[-8, -2.9, 20.5], [-8, 2.9, 20.5]], '#55435e', 1.2);
++    const x=e>0?29.025:-29.02;
++    endPanel(x,-5.95,5.95,3.1,12.1,['#315664','#356b83','#184553']);
++    endPanel(x+e*.035,-4.65,4.65,7.18,11.25,['#a9cbce','#567986','#29454e']);
++    endPanel(x+e*.06,-2.1,2.1,10.63,11.69,'#263d46');
++    for(let y=-1.75;y<1.9;y+=.64)endPanel(x+e*.07,y,y+.43,10.85,11.32,'#efca6a');
++    for(const y of [-4.9,3.35])endPanel(x+e*.08,y,y+1.55,5.15,6.02,e===1?'#fff5d7':'#ff907e');
++    line([[x+e*.1,-5.2,3.93],[x+e*.1,5.2,3.93]],'#b9d2d6',.82);
+   }
+-  function car(ctx, phase, index) {
+-    shadow(ctx, 10);
+-    var colors = [['#d7754b', '#f2ac7c', '#a94b35'], ['#4d8cbb', '#95c8e3', '#32618b'], ['#e4bd4b', '#f9dd8c', '#b78b36'], ['#d7e4df', '#f4fbf4', '#8fa9a1']];
+-    var palette = colors[index % colors.length];
+-    ctx.lineWidth = .8; ctx.strokeStyle = '#34505a';
+-    ctx.fillStyle = palette[2]; ctx.beginPath(); ctx.moveTo(10, -5); ctx.lineTo(13, -8); ctx.lineTo(13, -3); ctx.lineTo(10, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+-    ctx.fillStyle = palette[0]; ctx.beginPath(); ctx.moveTo(-11, -5); ctx.lineTo(-7, -7); ctx.lineTo(7, -7); ctx.lineTo(10, -5); ctx.lineTo(10, 0); ctx.lineTo(-11, 0); ctx.closePath(); ctx.fill(); ctx.stroke();
+-    ctx.fillStyle = palette[1]; ctx.beginPath(); ctx.moveTo(-11, -5); ctx.lineTo(-8, -8); ctx.lineTo(13, -8); ctx.lineTo(10, -5); ctx.closePath(); ctx.fill(); ctx.stroke();
+-    ctx.fillStyle = palette[0]; ctx.beginPath(); ctx.moveTo(-6, -6); ctx.lineTo(-3, -11); ctx.lineTo(4, -11); ctx.lineTo(8, -6); ctx.closePath(); ctx.fill(); ctx.stroke();
+-    ctx.fillStyle = '#b4e4e6'; ctx.beginPath(); ctx.moveTo(-4.6, -6.7); ctx.lineTo(-2.5, -10); ctx.lineTo(.1, -10); ctx.lineTo(.1, -6.7); ctx.closePath(); ctx.fill();
+-    ctx.beginPath(); ctx.moveTo(1.3, -10); ctx.lineTo(3.4, -10); ctx.lineTo(6.1, -6.7); ctx.lineTo(1.3, -6.7); ctx.closePath(); ctx.fill();
+-    ctx.fillStyle = '#f9f0bd'; ctx.fillRect(8.5, -4.6, 1.8, 1.6);
+-    [-6.5, 6.8].forEach(function (x) { circle(ctx, x, -.1, 2.3, '#31433f'); circle(ctx, x, -.1, 1, '#ccdbd4'); stroke(ctx, [[x, -.1], [x + Math.cos(phase) * .8, -.1 + Math.sin(phase) * .8]], '#f8f8e9', .5); });
++
++  // Ease the grid corners near a connected neighboring tile, matching the curved rail joints.
++  function follow(points,pos){
++    const edges=points.length-1, index=Math.floor(pos),t=pos-index;
++    const a=points[index],b=points[index+1]||a;
++    const dr=b.r-a.r,dc=b.c-a.c, l=.17;
++    function turn(prev,mid,next,u){
++      const ir=mid.r-prev.r,ic=mid.c-prev.c,or=next.r-mid.r,oc=next.c-mid.c;
++      if(ir*or+ic*oc!==0 || !(ir||ic) || !(or||oc))return null;
++      const v=1-u;
++      return {r:mid.r+.5+l*(u*u*or-v*v*ir),c:mid.c+.5+l*(u*u*oc-v*v*ic),dr:v*ir+u*or,dc:v*ic+u*oc};
++    }
++    if(edges>2&&t<l){
++      const eased=turn(points[(index+edges-1)%edges],a,b,(t+l)/(2*l));
++      if(eased)return eased;
++    }
++    if(edges>2&&t>1-l){
++      const eased=turn(a,b,points[(index+2)%edges],(t-1+l)/(2*l));
++      if(eased)return eased;
++    }
++    return {r:a.r+.5+dr*t,c:a.c+.5+dc*t,dr,dc};
+   }
++
+   function tramTimeline(route) {
+     if (!route.stopIndices.length) return null;
+     const stops = new Set(route.stopIndices), edges = route.points.length - 1;
+@@ -432,26 +493,27 @@
+       z = Number.isFinite(z) && z > 0 ? Math.max(0.45, Math.min(2.2, z)) : 1;
+       var samples = actors.map(function (actor) {
+         var edges = actor.points.length - 1, pos = actor.timetable ? tramPosition(actor.timetable,time,actor.offset) : edges ? (time * SPEEDS[actor.kind] + actor.offset * edges) % edges : 0;
+-        var idx = Math.floor(pos), a = actor.points[idx], b = actor.points[idx + 1] || a;
+-        var p = options.point(a.r + 0.5, a.c + 0.5), q = options.point(b.r + 0.5, b.c + 0.5), t = pos - idx;
+-        return { actor: actor, r: a.r + .5 + (b.r - a.r) * t, c: a.c + .5 + (b.c - a.c) * t, from: a, to: b,
+-          x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, dx: q.x - p.x, dy: q.y - p.y, phase: still || !edges ? 0 : time * (actor.kind === 'walk' ? 7 : 9) + actor.index * 2 };
++        const i=Math.floor(pos),a=actor.points[i],b=actor.points[i+1]||a;
++        const at=follow(actor.points,pos),p=options.point(at.r,at.c),q=options.point(at.r+at.dr,at.c+at.dc),s=options.point(at.r+at.dc,at.c-at.dr);
++        return {actor,r:at.r,c:at.c,from:a,to:b,x:p.x,y:p.y,dx:q.x-p.x,dy:q.y-p.y,vx:s.x-p.x,vy:s.y-p.y,
++          phase:still||!edges?0:time*(actor.kind==='walk'?7:9)+actor.index*2};
+       });
+       lastSamples = samples.map(function (s) { return { kind: s.actor.kind, r: s.r, c: s.c, from: { r: s.from.r, c: s.from.c }, to: { r: s.to.r, c: s.to.c }, x: s.x, y: s.y }; });
+       samples.sort(function (a, b) { return a.y - b.y || a.x - b.x; });
+       samples.forEach(function (sample) {
+         var kind = sample.actor.kind, facing = sample.dx < 0 ? -1 : 1;
+         ctx.save(); ctx.translate(sample.x, sample.y);
+-        if (kind === 'tram') {
+-          ctx.scale(z, z);
+-          tram(ctx, sample.dx, sample.dy);
+-        } else {
+-          if ((kind === 'bus' || kind === 'car') && (sample.dx || sample.dy)) ctx.rotate(Math.atan2(sample.dy * facing, sample.dx * facing));
+-          ctx.scale(z * facing, z);
+-          if (kind === 'walk') walker(ctx, sample.phase, sample.actor.index);
+-          else if (kind === 'bike') bicycle(ctx, sample.phase, sample.actor.index);
+-          else if (kind === 'car') car(ctx, sample.phase, sample.actor.index);
+-          else bus(ctx, sample.phase);
++        if(kind==='walk'||kind==='bike'){
++          ctx.scale(z*facing,z);
++          if(kind==='walk')walker(ctx,sample.phase,sample.actor.index);
++          else bicycle(ctx,sample.phase,sample.actor.index);
++        }else{
++          ctx.scale(z,z);
++          ctx.lineJoin='round';ctx.lineCap='round';
++          const view=vehicleView(ctx,sample.dx,sample.dy,sample.vx,sample.vy);
++          if(kind==='car')hatchback(view,sample.actor.index);
++          else if(kind==='bus')lowFloorBus(view);
++          else hydrogenTram(view);
+         }
+         ctx.restore();
+       });
+diff --git a/eco-ui.js b/eco-ui.js
+index 7f897ec..a6f33af 100644
+--- a/eco-ui.js
++++ b/eco-ui.js
+@@ -6,7 +6,7 @@
+   const many = (root, selector) => Array.from(root.querySelectorAll(selector));
+   const attr = value => esc(value);
+   const tutorial = [
+-    ["지도부터 설계하기", "왼쪽 메뉴의 기본 타일에서 하천을 그리고, 녹지 시설에서 나무를 심거나 도시 숲을 놓아 보세요. 하천은 같은 도구의 ‘구간 지우기’로 되돌릴 수 있어요."],
++    ["지도부터 설계하기", "왼쪽 메뉴의 기본 타일에서 하천을 그리고, 녹지 시설에서 나무를 심거나 도시 숲을 놓아 보세요. 하천과 다른 경로는 ‘구간 지우기’ 한 가지 도구로 함께 지울 수 있어요."],
+     ["사람과 교통 연결하기", "집과 학교를 보행로로 연결해 보세요. 트램 선로를 두 칸 이상 이으면 트램이 달려요. 버스는 정류장과 도로 위 버스 노선이 모두 필요해요."],
+     ["전기·물·연료 공급하기", "시설을 선택하고 공급 시설을 연결하세요. 발전·물 관리 시설은 15타일 이내로 공급해요. 전기차 충전소는 태양광·풍력 발전소에서 전기를, 수소차 충전소는 수소 발전소에서 수소를 공급받으면 운영해요."],
+     ["주택을 패시브 하우스로 바꾸기", "단독 주택을 선택하고 ‘건물 보완’에서 태양광 설치와 단열 보강을 모두 적용하세요. 두 가지가 갖춰지면 패시브 하우스로 바뀌어요."],
+@@ -33,10 +33,32 @@
+     const info = document.getElementById("info");
+     info.classList.add("eco-info");
+     info.setAttribute("aria-label", "시설 정보와 설계 도구");
++    const categorySelect=document.createElement("select");
++    categorySelect.className="eco-category-select";
++    categorySelect.setAttribute("aria-label","시설 분류");
++    const eraseButton=document.createElement("button");
++    eraseButton.className="eco-erase-tool";
++    eraseButton.type="button";
++    eraseButton.textContent="구간 지우기";
++    eraseButton.setAttribute("aria-pressed","false");
++    cats.replaceChildren(categorySelect);
++    eraseButton.addEventListener("click",()=>{
++      const enabled=api.tool()?.id==="eco_erase";
++      routeOpen=false;complaintsOpen=false;removePending=null;
++      api.setTool(enabled?null:"eco_erase");
++      render(true);
++    });
++    tray.tabIndex=0;
++    tray.setAttribute("role","region");
+     const controls = document.createElement("div");
+     controls.id = "eco-controls";
+     controls.className = "eco-controls";
+-    tray.parentNode.appendChild(controls);
++    const toolMenu=document.createElement("details");
++    toolMenu.className="eco-tools";
++    const toolSummary=document.createElement("summary");
++    toolSummary.textContent="설계 도구";
++    toolMenu.append(toolSummary,controls);
++    tray.parentNode.appendChild(toolMenu);
+     const status = document.createElement("div");
+     status.id = "eco-feedback";
+     status.className = "eco-feedback";
+@@ -54,7 +76,10 @@
+       menuToggle.setAttribute("aria-expanded", "true");
+       menuToggle.setAttribute("aria-controls", "eco-sidebar-content");
+       tray.parentNode.id = "eco-sidebar-content";
+-      sidebar.insertBefore(menuToggle, sidebar.firstChild);
++      const sidebarTop=document.createElement("div");
++      sidebarTop.className="eco-sidebar-top";
++      sidebarTop.append(menuToggle,eraseButton);
++      sidebar.insertBefore(sidebarTop,sidebar.firstChild);
+       menuToggle.addEventListener("click", () => {
+         const collapsed = app.classList.toggle("eco-menu-collapsed");
+         menuToggle.textContent = collapsed ? "☰" : "☰ 메뉴 접기";
+@@ -70,7 +95,7 @@
+     let routeOpen = false;
+     let complaintsOpen = false;
+     let removePending = null;
+-    let menuSig = "";
++    let menuSig="", renderedCategory="", categoryOptions="";
+     let panelSig = "";
+     let controlsSig = "";
+     let routeFrom = "";
+@@ -161,21 +186,30 @@
+       const signature = JSON.stringify([category, tool, parkSize, item && item.key, item && item.existing, item && currentUpgrades(item), state().money,state().seasonsTotal]);
+       if (!force && signature === menuSig) return;
+       menuSig = signature;
+-      cats.innerHTML = categories().map(cat => '<button type="button" class="eco-category' + (category === cat.id ? " on" : "") + '" data-eco-category="' + attr(cat.id) + '" aria-pressed="' + (category === cat.id) + '">' + esc(cat.label) + '</button>').join("");
+-      const cat = categories().find(value => value.id === category) || categories()[0];
+-      tray.innerHTML = cat ? cat.items.filter(id => id !== "eco_reuse" && id !== "eco_savewater").map(toolCard).join("") : "";
+-      if (category === "extras") status.textContent = item ? (isBuildingTarget(item) ? "선택한 건물 · " + label(item) + " · 태양광 설치 또는 단열 보강을 고르세요." : "태양광과 단열은 주택·생활·기반·생산 시설의 건물에 적용해요.") : "먼저 지도에서 보완할 건물을 선택하세요.";
++      const options=categories().map(cat=>'<option value="'+attr(cat.id)+'">'+esc(cat.label)+'</option>').join("");
++      if(options!==categoryOptions){categoryOptions=options;categorySelect.innerHTML=options;}
++      categorySelect.value=category;
++      eraseButton.setAttribute('aria-pressed',String(tool?.id==='eco_erase'));
++      const sameCategory=category===renderedCategory, scrollTop=sameCategory?tray.scrollTop:0;
++      const focused=sameCategory&&tray.contains(document.activeElement)?document.activeElement.dataset.ecoItem:null;
++      const cat=categories().find(value=>value.id===category)||categories()[0];
++      tray.innerHTML=cat?cat.items.filter(id=>id!=="eco_reuse"&&id!=="eco_savewater").map(toolCard).join(""):"";
++      renderedCategory=category;
++      if(focused)many(tray,"[data-eco-item]").find(el=>el.dataset.ecoItem===focused)?.focus({preventScroll:true});
++      tray.scrollTop=scrollTop;
++      if(tool?.id==='eco_erase')status.textContent='경로 종류에 관계없이 지울 칸을 누르거나 끌어 주세요.';
++      else if (category === "extras") status.textContent = item ? (isBuildingTarget(item) ? "선택한 건물 · " + label(item) + " · 태양광 설치 또는 단열 보강을 고르세요." : "태양광과 단열은 주택·생활·기반·생산 시설의 건물에 적용해요.") : "먼저 지도에서 보완할 건물을 선택하세요.";
+       else if (tool) status.textContent = ((catalog()[tool.id] || {}).label || "시설") + " · " + (erase ? "지울 구간을 지도에서 선택하세요." : ((catalog()[tool.id] || {}).kind === "building" ? "지도를 눌러 위치를 미리 확인하고 설치하세요." : "지도에서 구간을 이어 지정하세요."));
+       else status.textContent = "분류와 항목을 고르거나, 지도에서 시설을 선택하세요.";
+-      many(cats, "[data-eco-category]").forEach(button => button.addEventListener("click", () => {
+-        category = button.dataset.ecoCategory;
+-        routeOpen = false;
+-        complaintsOpen = false;
+-        erase = false;
+-        removePending = null;
++      categorySelect.onchange=()=>{
++        category=categorySelect.value;
++        routeOpen=false;
++        complaintsOpen=false;
++        erase=false;
++        removePending=null;
+         api.setTool(null);
+         render(true);
+-      }));
++      };
+       many(tray, "[data-eco-item]").forEach(button => button.addEventListener("click", () => {
+         const id = button.dataset.ecoItem;
+         const d = catalog()[id];
+@@ -212,7 +246,6 @@
+       if (api.toggleRange) html += '<button type="button" data-eco-action="range" aria-pressed="' + !!(state().eco || {}).showRange + '">적용 범위</button>';
+       if (api.openTowns) html += '<button type="button" data-eco-action="towns">동네 바꾸기</button>';
+       if (d && d.id === "eco_park") html += '<label>공원 크기 <select data-eco-size aria-label="설치할 생태공원 크기">' + [2,3,4].map(n => '<option value="' + n + '"' + (parkSize === n ? " selected" : "") + '>' + n + '×' + n + '칸</option>').join("") + '</select></label>';
+-      if (d && canErase(d)) html += '<button type="button" data-eco-action="erase" aria-pressed="' + erase + '">' + (erase ? "지우기 켜짐" : "구간 지우기") + '</button>';
+       if (tool) html += '<button type="button" data-eco-action="cancel">선택 도구 취소</button>';
+       controls.innerHTML = html;
+       many(controls, "[data-eco-action]").forEach(button => button.addEventListener("click", () => {
+@@ -225,7 +258,6 @@
+         if (action === "towns" && api.openTowns) api.openTowns();
+         if (action === "complaints") { complaintsOpen = !complaintsOpen; routeOpen = false; if (complaintsOpen) api.setTool(null); panelSig = ""; }
+         if (action === "route") { complaintsOpen = false; routeOpen = !routeOpen; if (routeOpen) api.setTool(null); panelSig = ""; }
+-        if (action === "erase") { erase = !erase; api.setTool(tool.id, {erase, size: parkSize}); }
+         if (action === "cancel") { erase = false; api.setTool(null); }
+         render(true);
+       }));
+diff --git a/eco-world.js b/eco-world.js
+index 020a51f..dc0211b 100644
+--- a/eco-world.js
++++ b/eco-world.js
+@@ -27,11 +27,6 @@
+       Math.min.apply(null, points.map(function (p) { return p.c; })), Math.max.apply(null, points.map(function (p) { return p.c; }))];
+   }
+   function hash(r, c, salt) { var h = Math.imul(r + 91, 73856093) ^ Math.imul(c + 53, 19349663) ^ Math.imul(salt || 1, 83492791); h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0) / 4294967296; }
+-  function noise(r, c, salt) {
+-    var a = Math.floor(r), b = Math.floor(c), x = r - a, y = c - b;
+-    x = x * x * (3 - 2 * x); y = y * y * (3 - 2 * y);
+-    return hash(a, b, salt) * (1 - x) * (1 - y) + hash(a + 1, b, salt) * x * (1 - y) + hash(a, b + 1, salt) * (1 - x) * y + hash(a + 1, b + 1, salt) * x * y;
+-  }
+   function key(r, c) { return r + ',' + c; }
+   function inside(r, c) { return r >= 0 && c >= 0 && r < N && c < N; }
+   function parse(k) { if (!/^\d+,\d+$/.test(k)) return null; var p = k.split(',').map(Number); return inside(p[0], p[1]) ? p : null; }
+@@ -39,7 +34,7 @@
+     var paths = S && S.eco && S.eco.paths || {}, k = key(r, c);
+     if (S && S.roads && S.roads[k]) return 'p';
+     if (paths.river && paths.river[k]) return 'w';
+-    return original;
++    return /^[wfm]$/.test(original) ? 'g' : original;
+   }
+   function paintedMountains() { return []; }
+   function keepDecoration(decoration) {
+@@ -64,57 +59,12 @@
+     Object.keys(S.tov || {}).forEach(function (k) { if (S.tov[k] && parse(k)) all.add(k); });
+     return { buildings: buildings, roads: roads, tram: tram, all: all };
+   }
+-  function reserved(r, c) { return r >= 30 && r <= 34 && c >= 30 && c <= 34; }
+-  function defaultRoad(r, c) { return r === 33 && c >= 22 && c <= 42 || c === 33 && r >= 21 && r <= 43; }
+-  // Each river row is one interval. Overlapping successive intervals guarantee
+-  // an orthogonally connected channel even where the meander turns sharply.
+-  function riverRows(mask) {
+-    var previous = [], layers = [], states = [];
+-    for (var c = 0; c <= N - 2; c++) for (var width = 2; width <= 5 && c + width <= N; width++) states.push({ c: c, width: width });
+-    for (var r = 0; r < N; r++) {
+-      var desired = 48.5 + Math.sin(r * .105) * 3.1 + Math.sin(r * .29) * .8;
+-      var desiredWidth = 2 + Math.floor((Math.sin(r * .17 + .4) + 1) * 1.6), layer = [];
+-      states.forEach(function (candidate, si) {
+-        var blocked = 0;
+-        for (var d = 0; d < candidate.width; d++) if (mask.has(key(r, candidate.c + d)) || reserved(r, candidate.c + d) || defaultRoad(r, candidate.c + d)) blocked++;
+-        var cost = blocked * 1000000 + Math.pow(candidate.c + (candidate.width - 1) / 2 - desired, 2) * .16 + Math.abs(candidate.width - desiredWidth) * 1.7;
+-        var best = r ? Infinity : 0, from = -1;
+-        if (r) states.forEach(function (p, pi) {
+-          if (p.c >= candidate.c + candidate.width || candidate.c >= p.c + p.width) return;
+-          var shift = Math.abs(p.c + p.width / 2 - candidate.c - candidate.width / 2);
+-          var value = previous[pi].cost + shift * shift * 1.4;
+-          if (value < best) { best = value; from = pi; }
+-        });
+-        layer[si] = { cost: cost + best, from: from, blocked: blocked };
+-      });
+-      layers.push(layer); previous = layer;
+-    }
+-    var last = 0; previous.forEach(function (p, i) { if (p.cost < previous[last].cost) last = i; });
+-    var rows = [], blockedCount = 0;
+-    for (var row = N - 1; row >= 0; row--) { var s = states[last]; rows[row] = [s.c, s.c + s.width - 1]; blockedCount += layers[row][last].blocked; last = layers[row][last].from; }
+-    return { rows: rows, blocked: blockedCount };
++  function defaultRoad(r, c) {
++    return (r === 33 && c >= 22 && c <= 42) || (c === 33 && r >= 21 && r <= 43);
+   }
+-  function generate(S) {
+-    var protectedCells = occupied(S), river = riverRows(protectedCells.all), tiles = [], heights = [];
+-    var forests = [[7, 27, 7, 11], [18, 13, 11, 7], [9, 39, 6, 6], [43, 8, 9, 7], [54, 19, 7, 12], [49, 36, 8, 6], [22, 58, 10, 5], [46, 60, 10, 7], [57, 44, 5, 7], [26, 23, 4, 5]];
+-    for (var r = 0; r < N; r++) {
+-      tiles[r] = []; heights[r] = [];
+-      for (var c = 0; c < N; c++) {
+-        var forest = 0;
+-        forests.forEach(function (f) { forest = Math.max(forest, 1 - Math.hypot((r - f[0]) / f[2], (c - f[1]) / f[3])); });
+-        var t = forest + (noise(r / 2.9, c / 2.9, 27) - .5) * .5 > .18 ? 'f' : 'g';
+-        if (c >= river.rows[r][0] && c <= river.rows[r][1]) { t = 'w'; }
+-        if (defaultRoad(r, c)) { t = 'p'; }
+-        if (reserved(r, c) && t !== 'p') { t = 'g'; }
+-        // Custom roads stay solely in S.roads so a later erase can remove them.
+-        var at = key(r, c);
+-        if (protectedCells.all.has(at)) {
+-          t = (protectedCells.roads.has(at) || protectedCells.tram.has(at)) && defaultRoad(r, c) ? 'p' : 'g';
+-        }
+-        tiles[r][c] = t; heights[r][c] = 0;
+-      }
+-    }
+-    return { version: VERSION, size: N, seed: 20261211, tiles: tiles.map(function (row) { return row.join(''); }), heights: heights, decor: [], bigDecor: [], river: river.rows, riverBlockedCells: river.blocked };
++  function generate() {
++    const tiles=Array.from({length:N},(_,r)=>Array.from({length:N},(_,c)=>defaultRoad(r,c)?'p':'g').join(''));
++    return {version:VERSION,size:N,seed:20261211,tiles,heights:Array.from({length:N},()=>Array(N).fill(0)),decor:[],bigDecor:[]};
+   }
+   function usable(world) {
+     return !!(world && world.version === VERSION && Array.isArray(world.tiles) && world.tiles.length === N && world.tiles.every(function (row) { return typeof row === 'string' && row.length === N && /^[gfwpms]+$/.test(row); }) &&
+@@ -124,9 +74,11 @@
+     options = options || {};
+     var S = options.state; if (!S || typeof S !== 'object') return null;
+     S.eco = S.eco || {};
+-    var world = usable(S.eco.world) ? S.eco.world : generate(S), mask = occupied(S);
+-    // Keep the existing river and town while flattening terrain from older saves.
+-    if (world.tiles.some(row => row.includes('m'))) world.tiles = world.tiles.map(row => row.replace(/m/g, 'g'));
++    var world = usable(S.eco.world) ? S.eco.world : generate(), mask = occupied(S);
++    // Migrate generated terrain only; player-painted river tiles live in paths.river.
++    if (world.tiles.some(row=>/[wfm]/.test(row))) world.tiles=world.tiles.map(row=>row.replace(/[wfm]/g,'g'));
++    delete world.river;
++    delete world.riverBlockedCells;
+     if (world.heights.some(row => row.some(Boolean))) world.heights = world.heights.map(row => row.map(() => 0));
+     world.decor = world.decor.filter(keepDecoration);
+     world.bigDecor = world.bigDecor.filter(keepDecoration);
+@@ -135,7 +87,6 @@
+     var tiles = world.tiles.map(function (row) { return row.split(''); }), heights = world.heights.map(function (row) { return row.slice(); });
+     mask.all.forEach(function (k) {
+       var p = parse(k);
+-      if (mask.roads.has(k) && tiles[p[0]][p[1]] === 'w') return;
+       var trackOnBaseRoad = mask.tram.has(k) && !mask.buildings.has(k) && tiles[p[0]][p[1]] === 'p';
+       tiles[p[0]][p[1]] = trackOnBaseRoad || mask.roads.has(k) && defaultRoad(p[0], p[1]) ? 'p' : 'g';
+       heights[p[0]][p[1]] = 0;
+diff --git a/index.html b/index.html
+index 6b97b43..db4c9c2 100644
+--- a/index.html
++++ b/index.html
+@@ -334,7 +334,7 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ }
+ @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+ </style><style id="eco-student-surface">html body #g4misbox,html body .hud #bdg,html body .hud #lv,html body .hud .xpbar{display:none!important}@media(max-width:1000px){html body .app>.hud{flex-wrap:wrap!important}html body .hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}html body .app>.hud .brand{font-size:16px}}</style>
+-<link rel="stylesheet" href="eco-project.css?v=city-access-1">
++<link rel="stylesheet" href="eco-project.css?v=city-landscape-2">
+ 
+ <div class="app">
+   <header class="hud">
+@@ -383,17 +383,17 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ <div class="veil" id="veil" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+ 
+ <script src="startup-map-b2b7225d1624.js"></script>
+-<script src="eco-model.js?v=city-access-1"></script>
+-<script src="eco-world.js?v=city-access-1"></script>
++<script src="eco-model.js?v=city-landscape-2"></script>
++<script src="eco-world.js?v=city-landscape-2"></script>
+ <script src="eco-runtime.js?v=20261211-2"></script>
+ <script src="eco-towns.js?v=city-expansion-1"></script>
+-<script src="eco-site-designs.js?v=city-access-1"></script>
+-<script src="eco-photo-assets.js?v=city-access-1"></script>
+-<script src="eco-art.js?v=city-access-1"></script>
++<script src="eco-site-designs.js?v=city-landscape-2"></script>
++<script src="eco-photo-assets.js?v=city-landscape-2"></script>
++<script src="eco-art.js?v=city-landscape-2"></script>
+ <script src="eco-rules.js?v=city-access-1"></script>
+-<script src="eco-ui.js?v=city-access-1"></script>
+-<script src="eco-traffic.js?v=city-access-1"></script>
+-<script src="eco-adapter.js?v=city-access-1"></script>
++<script src="eco-ui.js?v=city-landscape-2"></script>
++<script src="eco-traffic.js?v=city-landscape-2"></script>
++<script src="eco-adapter.js?v=city-landscape-2"></script>
+ <script src="eco-music.js?v=20261211-2"></script>
+ <script src="firebase-config.js?v=20261211-2"></script>
+ <script>
+@@ -928,7 +928,7 @@ function draw(){const RS=(typeof rangeShow==="function")?rangeShow():null;TAGHIT
+       diamondPath(sx,sy+b,a+.3,b+.3);
+       ctx.fillStyle = tt === "w" ? "#95c8dc" : tt === "s" || tt === "p" ? "#d9ceb2" : "#7b9d5d";
+       ctx.fill();
+-    }if(tt==="p"){if(G4)g4Road(r,c);else drawWalk(r,c)}else if(S.tov)stumpDraw(r,c,sx,sy,a,b);
++    }if(tt==="p"){if(G4)g4Road(r,c);else drawWalk(r,c)}else if(!window.ecoProject&&S.tov)stumpDraw(r,c,sx,sy,a,b);
+     if(tt==='g'||tt==='f'||tt==='m'||tt==='s'){
+       districtTint(sx,sy+b,a+.3,b+.3,boundary,colors);
+     }
+@@ -946,7 +946,7 @@ function draw(){const RS=(typeof rangeShow==="function")?rangeShow():null;TAGHIT
+     diamondPath(cx,cy,2*a,2*b);ctx.lineWidth=Math.max(2,4*z);ctx.strokeStyle=x.type==="park"?"#3f7a35":(x.type==="hall"||x.type==="nori")?"#9a7b4f":"#8f877a";ctx.stroke();
+     if(x.type==="park"&&canvasImage("t_sand")){ctx.save();diamondPath(cx,cy+b*0.16,a*1.05,b*1.05);ctx.clip();ctx.drawImage(IMG.t_sand,cx-a*1.05,cy+b*0.16-b*1.05,a*2.1,b*2.1);ctx.restore();
+       diamondPath(cx,cy+b*0.16,a*1.05,b*1.05);ctx.lineWidth=Math.max(1.5,3*z);ctx.strokeStyle="rgba(150,140,120,.9)";ctx.stroke()}});
+-  drawBridge();drawBoat();folkTeaser();
++  if(!window.ecoProject){drawBridge();drawBoat();folkTeaser();}
+   if(typeof h2Marks==="function")h2Marks();
+   // zone border
+   const zz=zone(),cs=[wpos(zz.a,zz.a),wpos(zz.a,zz.b+1),wpos(zz.b+1,zz.b+1),wpos(zz.b+1,zz.a)].map(p=>toScreen(p.x,p.y));
+@@ -968,8 +968,8 @@ function draw(){const RS=(typeof rangeShow==="function")?rangeShow():null;TAGHIT
+   if(SHIPD){const d=SHIPD;objs.push({depth:d.r+d.c+.4,box:[d.r-.35,d.r+.35,d.c-.35,d.c+.35],f:d.f})}
+   bList().forEach(x=>{if(ghost&&ghost.moveK===x.k)return;const n=x.n||1;objs.push({depth:x.r+x.c+n,box:[x.r,x.r+n,x.c,x.c+n],f:()=>{
+       const type=window.EcoCityModel.descriptor(x.type)?.id;
+-      if(type==="eco_park"||type==="eco_lakepark"){drawEcoPark({...x,type});return;}
+       if(drawEcoSite(x))return;
++      if(type==="eco_park"||type==="eco_lakepark"){drawEcoPark({...x,type});return;}
+       const p=wpos(x.r+n-1,x.c+n-1),fs=toScreen(p.x,p.y+TH);if(!COMP[x.type]){ctx.fillStyle="rgba(30,40,30,.18)";ctx.beginPath();ctx.ellipse(fs.x+6*z,fs.y-n*TH*.42*z,n*TW*.42*z,n*TH*.38*z,0,0,7);ctx.fill()}
+       if(COMP[x.type]&&!x.building){const lv=x.type==="park"?spLv(x):0;const its=(lv>=2?PARK_LAY[lv]:COMP[x.type].items).map(it=>(lv===1&&it[0]==="p_fountain")?["p_dino",it[1],it[2],it[3]]:it).slice().sort((p,q)=>(p[4]?-9:p[1]+p[2])-(q[4]?-9:q[1]+q[2]));let R=null;
+         its.forEach(([nm,dr,dc,wf])=>{if(G4&&x.type==="hall"){if(nm!=="hall")return;{const hl=hallLv();nm="cityhall";if(hl>1){if(IMG["cityhall"+hl])nm="cityhall"+hl;else need("cityhall"+hl)}}dr=1.68;dc=1.68;wf=2.0;const m4=META[nm],i4=IMG[nm];if(!i4){need(nm);return}{const Q=[[0,0],[0,2],[2,2],[2,0]].map(([a,b])=>{const q=wpos(x.r+a,x.c+b);return[q.x*z+view.x,q.y*z+view.y]});ctx.fillStyle="#d6d0c4";ctx.beginPath();Q.forEach((q,i)=>i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]));ctx.closePath();ctx.fill()}const p4=wpos(x.r+dr,x.c+dc),w4=TW*wf,h4=w4*m4.h/m4.w;ctx.drawImage(i4,(p4.x-m4.ax*w4)*z+view.x,(p4.y-m4.ay*h4)*z+view.y,w4*z,h4*z);return}if(nm==="z_pav"&&x.type==="hall"&&hallLv()>1)return;if(nm==="hall"&&x.type==="hall"&&hallLv()>1){const hn="hall_"+hallLv();if(IMG[hn]){nm=hn;wf=1.3;dr=.95;dc=1.4}else need(hn)}const m=META[nm],im=canvasImage(nm);if(!im||!m)return;const p=wpos(x.r+dr,x.c+dc);const w=TW*wf,h=w*m.h/m.w;
+@@ -7472,8 +7472,7 @@ if (!window.EcoCityModel || !window.EcoCityWorld || !window.EcoCityRuntime || !w
+       try {
+         ctx.globalAlpha=.48;
+         const preview=projectPreviewCache.row;
+-        if(preview.type==='eco_park'||preview.type==='eco_lakepark')drawEcoPark(preview);
+-        else ecoFacilityArt.drawBuilding(preview);
++        if(!ecoFacilityArt.drawBuilding(preview) && (preview.type==='eco_park'||preview.type==='eco_lakepark'))drawEcoPark(preview);
+       } finally {
+         ctx.restore();
+         delete RECTS['__eco-preview'];

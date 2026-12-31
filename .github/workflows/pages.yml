@@ -75,6 +75,12 @@ jobs:
           git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-access.patch
           git -c core.autocrlf=false apply --directory=_site .github/patches/city-access.patch
           cp .github/city-revision-art/city-access-*.png _site/assets/
+      - name: Refine landscape, traffic, and facility controls
+        shell: bash
+        run: |
+          git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-landscape.patch
+          git -c core.autocrlf=false apply --directory=_site .github/patches/city-landscape.patch
+          cp .github/city-landscape-art/city-landscape-*.png _site/assets/
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app
