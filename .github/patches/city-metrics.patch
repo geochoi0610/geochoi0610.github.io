@@ -1,0 +1,380 @@
+diff --git a/eco-adapter.js b/eco-adapter.js
+index 8360682..0a2a432 100644
+--- a/eco-adapter.js
++++ b/eco-adapter.js
+@@ -494,7 +494,7 @@
+       const divided=activeLanes?.plan(S);
+       drawPath(Object.keys(S.eco.paths.bike||{}).filter(k=>!divided?.tiles.has(k)),'#147d9b',false,'');
+       if(divided)activeLanes.draw(divided,{ctx,point,scale:bridge.scale,viewport:bridge.viewport});
+-      root.EcoCityRiverPark?.draw?.(S,{model:M,ctx,point,scale:bridge.scale,env,viewport:bridge.viewport});
++      root.EcoCityRiverPark?.draw?.(S,{model:M,ctx,point,scale:bridge.scale,env,viewport:bridge.viewport,activeLanes:divided});
+       root.EcoTraffic?.drawTramTracks?.(S,{ctx,point,scale:bridge.scale,env});
+       root.EcoCitySignals?.draw?.(S,{ctx,point,scale:bridge.scale,env,revision:changeSerial,viewport:bridge.viewport,time:Date.now()/1000});
+       if(bridge.drawEntrances)bridge.drawEntrances();
+diff --git a/eco-model.js b/eco-model.js
+index 0e1151e..8b6ec1d 100644
+--- a/eco-model.js
++++ b/eco-model.js
+@@ -117,21 +117,30 @@
+   }
+   function inZone(r, c, env) { return !(env && typeof env.inZone === 'function') || !!env.inZone(r, c); }
+   function money(S) { return typeof S.money === 'number' && Number.isFinite(S.money) ? S.money : 0; }
+-  // Only completed businesses with two currently valid supply routes earn income.
+-  // Wall-clock timing belongs to the adapter; supply flags saved on buildings are not trusted.
+-  function incomeRate(S, env) {
+-    if (!S || !object(S.b)) return 0;
+-    var currentEnv = env || S, supplies = computeSupplies(S, currentEnv).byUid;
+-    return Object.keys(S.b).reduce(function (rate, key) {
+-      var b = S.b[key], p = parseKey(key), d = object(b) && descriptor(b.type);
+-      var earning = productionIncome(b);
+-      if (!d || !earning || !p || keyOf(p.r, p.c) !== key || b.building) return rate;
+-      var n = own(b, 'n') ? b.n : d.n;
+-      if (!Number.isInteger(n) || n < 1 || n > 8 || !inside(p.r, p.c, currentEnv) || !inside(p.r + n - 1, p.c + n - 1, currentEnv)) return rate;
+-      var connected = supplies[b.eco.uid];
+-      return rate + (connected && connected.power && connected.water ? earning : 0);
+-    }, 0);
++  // Only completed businesses with both supply routes currently valid earn taxes.
++  function incomeBreakdown(S,env){
++    const groups=Object.entries(PRODUCTION).map(([id,perSecond])=>({
++      id,name:CATALOG[id].label,perSecond,completed:0,active:0,rate:0
++    }));
++    const summary={rate:0,groups};
++    if(!S||!object(S.b))return summary;
++    const currentEnv=env||S,supplies=computeSupplies(S,currentEnv).byUid;
++    const byType=Object.fromEntries(groups.map(group=>[group.id,group]));
++    for(const [key,b] of Object.entries(S.b)){
++      const p=parseKey(key),d=object(b)&&descriptor(b.type),group=d&&byType[d.id];
++      if(!group||!p||keyOf(p.r,p.c)!==key||b.building)continue;
++      const n=own(b,'n')?b.n:d.n;
++      if(!Number.isInteger(n)||n<1||n>8||!inside(p.r,p.c,currentEnv)||!inside(p.r+n-1,p.c+n-1,currentEnv))continue;
++      group.completed++;
++      const connected=supplies[b.eco?.uid];
++      if(!connected?.power||!connected.water)continue;
++      group.active++;
++      group.rate+=group.perSecond;
++      summary.rate+=group.perSecond;
++    }
++    return summary;
+   }
++  function incomeRate(S,env){return incomeBreakdown(S,env).rate;}
+   function collectIncome(S, wholeSeconds, env) {
+     if (!object(S)) return Object.assign(fail('도시 상태가 필요합니다.'), { amount: 0, rate: 0 });
+     if (!Number.isSafeInteger(wholeSeconds) || wholeSeconds < 0) return Object.assign(fail('수익을 계산할 초 단위 시간을 확인해 주세요.'), { amount: 0, rate: incomeRate(S, env) });
+@@ -1041,7 +1050,7 @@
+   return Object.freeze({ CATEGORIES: CATEGORIES, CATALOG: CATALOG, ensure: ensure, descriptor: descriptor,
+     SERVICE_RANGE:SERVICE_RANGE,RESOURCE_RANGE:RESOURCE_RANGE,serviceRadius:serviceRadius,serviceDistance:serviceDistance,withinServiceRange:withinServiceRange,computeLinks:computeLinks,linkStatus:linkStatus,
+     population:population, tileTerrain:tileTerrain, productionIncome:productionIncome, isPassiveHome:isPassiveHome,
+-    incomeRate: incomeRate, collectIncome: collectIncome,
++    incomeRate: incomeRate, incomeBreakdown: incomeBreakdown, collectIncome: collectIncome,
+     buildingList: buildingList, entryCell: entryCell, entryAccess: entryAccess, stopRoadEntry: stopRoadEntry, stopOnRoute: stopOnRoute, stationTrackEntry: stationTrackEntry, stationOnTrack: stationOnTrack, entryConnections: entryConnections, occupiedCells: occupiedCells, syncEntrances: syncEntrances, canBuild: canBuild, place: place, move: move, remove: remove,
+     resizePark: resizePark, expandRainwaterLots: expandRainwaterLots, paint: paint, applyUpgrade: applyUpgrade, removeUpgrade: removeUpgrade, reuse: reuse,
+     setInfo: setInfo, addLink: addLink, removeLink: removeLink, findRoute: findRoute, availableArea: availableArea,
+diff --git a/eco-project.css b/eco-project.css
+index a6a393d..8f62c3f 100644
+--- a/eco-project.css
++++ b/eco-project.css
+@@ -218,8 +218,8 @@ dialog.eco-share-dialog {width:min(660px,calc(100% - 28px))}
+ 
+ /* Unified text in the facility menu, city header and contextual guide. */
+ .app {
+-  --eco-interface-font: "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+-  --eco-interface-size: 12px;
++  --eco-interface-font: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
++  --eco-interface-size: 14px;
+   --eco-interface-ink: #24352c;
+ }
+ .app > .bottom :is(.eco-card,.eco-card-name,.eco-cost,.eco-cost.eco-budget-warning,.eco-card-kind,
+@@ -264,3 +264,31 @@ html body .app > .hud #stats,.app > .hud .chip,.app > .hud .level {justify-conte
+ .eco-feature-dialog .eco-happiness-guide p {margin:8px 0;font-size:13px}
+ .eco-feature-dialog .eco-happiness-guide p:last-child {margin-bottom:0}
+ .eco-happiness-guide ul {margin:6px 0;padding-left:21px;font-size:13px;line-height:1.6}
++
++html body {
++  font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;
++}
++.app {font-family:var(--eco-interface-font);font-size:var(--eco-interface-size)}
++.app > .hud .eco-mayor-title {background:#fff}
++.app > .hud .level .acctbtn {
++  min-height:32px;
++  min-width:32px;
++  box-sizing:border-box;
++  padding:4px 8px;
++  border-radius:999px;
++}
++.app > .hud :is(.eco-budget,.eco-income,.eco-population) {font-variant-numeric:tabular-nums}
++.bottom .eco-card {min-height:50px}
++.eco-feature-dialog,.eco-town-dialog,.eco-music-dialog {font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif}
++.eco-feature-dialog p,.eco-feature-dialog button,.eco-feature-dialog .eco-happiness-guide p,
++.eco-feature-dialog .eco-happiness-guide ul,.eco-stat-list li {font-size:14px}
++.eco-stat-list li small,.eco-feature-dialog .eco-dialog-kicker {font-size:13px}
++.eco-town-dialog :is(p,label,button),.eco-music-dialog :is(p,label,button),
++.eco-info :is(p,textarea,input,select) {font-size:14px}
++.eco-info :is(.eco-help,.eco-no-complaint,.eco-rule-note) {font-size:13px}
++.eco-feature-dialog .eco-happiness-guide sup {font-size:.79em}
++@media(max-width:700px) {
++  .app {--eco-interface-size:13px}
++  .app > .hud .level .acctbtn {min-height:30px;min-width:30px;padding:3px 7px}
++  .bottom .eco-card {min-height:49px}
++}
+diff --git a/eco-riverpark.js b/eco-riverpark.js
+index 1865594..ea8c924 100644
+--- a/eco-riverpark.js
++++ b/eco-riverpark.js
+@@ -7,7 +7,7 @@
+ })(typeof globalThis!=='undefined'?globalThis:this,function(siteDesigns){
+   'use strict';
+   const neighbors=[[-1,0],[1,0],[0,-1],[0,1]];
+-  const entries=new WeakMap(),key=(r,c)=>r+','+c;
++  const entries=new WeakMap(),trails=new WeakMap(),key=(r,c)=>r+','+c;
+   let planting;
+   function plantingAtlas(){
+     if(!planting&&typeof Image==='function'){
+@@ -38,6 +38,72 @@
+     entries.set(S,{river,stateEco:S.eco,roads:S.roads,buildings:S.b,env,map});
+     return map;
+   }
++  function trailPlan(S,map,env,activeLanes){
++    const paths=S.eco?.paths||{},walk=paths.walk,bike=paths.bike;
++    const prior=trails.get(S);
++    if(prior&&prior.map===map&&prior.walk===walk&&prior.bike===bike&&prior.env===env)return prior.edges;
++    const edges=[],laneTiles=activeLanes?.tiles;
++    for(const p of map.values()){
++      const first=key(p.r,p.c);
++      for(const [dr,dc] of neighbors){
++        const r=p.r+dr,c=p.c+dc,second=key(r,c),bank=map.get(second);
++        if(bank&&first>=second)continue;
++        if(!bank&&(!walk?.[second]||paths.bus?.[second]||paths.tram?.[second]||
++          paths.river?.[second]||S.roads?.[second]||env.terrain(r,c)==='p'))continue;
++        const lane=!bank&&laneTiles?.get(second);
++        const ar=p.r+.5,ac=p.c+.5;
++        const br=r+.5-(lane?.dr||0),bc=c+.5-(lane?.dc||0);
++        const bow=bank?(((p.seed+bank.seed)%5)-2)*.017:0;
++        edges.push({first,second,join:!bank,lane:!!lane,
++          curve:[[ar,ac],[ar+dr*.31-dc*bow,ac+dc*.31+dr*bow],
++            [br-dr*.28-dc*bow,bc-dc*.28+dr*bow],[br,bc]]});
++      }
++    }
++    trails.set(S,{map,walk,bike,env,edges});
++    return edges;
++  }
++  function drawTrails(ctx,point,z,edges){
++    const paths=edges.map(edge=>({...edge,curve:edge.curve.map(([r,c])=>point(r,c))}));
++    function trace({curve:[a,b,c,d]}){
++      ctx.moveTo(a.x,a.y);
++      ctx.bezierCurveTo(b.x,b.y,c.x,c.y,d.x,d.y);
++    }
++    function stroke(color,width){
++      ctx.beginPath();
++      for(const edge of paths)trace(edge);
++      ctx.strokeStyle=color;ctx.lineWidth=Math.max(.75,width*z);ctx.stroke();
++    }
++    ctx.save();ctx.lineCap='round';ctx.lineJoin='round';
++    stroke('rgba(64,64,40,.32)',13.3);
++    stroke('#a18968',10.3);
++    stroke('#c8aa76',8.05);
++    for(const edge of paths){
++      if(!edge.join||!ctx.createLinearGradient)continue;
++      const [a,,,d]=edge.curve;
++      const join=ctx.createLinearGradient(a.x,a.y,d.x,d.y);
++      join.addColorStop(0,'#c8aa76');join.addColorStop(.39,'#c8aa76');
++      join.addColorStop(.83,edge.lane?'#e4d9be':'#f0e7d4');
++      join.addColorStop(1,edge.lane?'#e4d9be':'#f0e7d4');
++      ctx.beginPath();trace(edge);ctx.strokeStyle=join;ctx.stroke();
++    }
++    if(z>.38){
++      // Fine seams follow each segment tangent and leave the shared joins clear.
++      ctx.beginPath();ctx.lineWidth=Math.max(.45,.60*z);ctx.strokeStyle='rgba(130,105,75,.60)';
++      for(const {curve:[a,b,c,d],join} of paths){
++        for(const t of join?[.12,.25,.37]:[.14,.30,.48,.66,.84]){
++          const k=1-t;
++          const x=k*k*k*a.x+3*k*k*t*b.x+3*k*t*t*c.x+t*t*t*d.x;
++          const y=k*k*k*a.y+3*k*k*t*b.y+3*k*t*t*c.y+t*t*t*d.y;
++          const dx=k*k*(b.x-a.x)+2*k*t*(c.x-b.x)+t*t*(d.x-c.x);
++          const dy=k*k*(b.y-a.y)+2*k*t*(c.y-b.y)+t*t*(d.y-c.y);
++          const len=Math.hypot(dx,dy)||1,half=2.65*z;
++          ctx.moveTo(x-dy*half/len,y+dx*half/len);ctx.lineTo(x+dy*half/len,y-dx*half/len);
++        }
++      }
++      ctx.stroke();
++    }
++    ctx.restore();
++  }
+   function draw(S,opts){
+     const {env,model,ctx,point}=opts;
+     const map=plan(S,env,model);
+@@ -51,17 +117,17 @@
+     const atlas=plantingAtlas();
+     visible.sort((a,b)=>point(a.r+.5,a.c+.5).y-point(b.r+.5,b.c+.5).y);
+     const banks=visible.map(tile=>{
+-      const arms=neighbors.filter(([r,c])=>map.has(key(tile.r+r,tile.c+c)));
+-      if(!arms.length)arms.push([0,1]);
+       function at(u,v,h=0){
+         const p=point(tile.r+u,tile.c+v);
+         return {x:p.x,y:p.y-h*z};
+       }
+-      return {ctx,scale:z,tile,arms,atlas,at};
++      return {ctx,scale:z,tile,atlas,at};
+     });
+-    for(const layer of ['ground','features']){
+-      for(const bank of banks)siteDesigns.drawRiverBank({...bank,layer});
+-    }
++    for(const bank of banks)siteDesigns.drawRiverBank({...bank,layer:'ground'});
++    const shown=new Set(visible.map(p=>key(p.r,p.c)));
++    const edges=trailPlan(S,map,env,opts.activeLanes);
++    drawTrails(ctx,point,z,edges.filter(e=>shown.has(e.first)||shown.has(e.second)));
++    for(const bank of banks)siteDesigns.drawRiverBank({...bank,layer:'features'});
+   }
+-  return {plan,draw};
++  return {plan,draw,trailPlan};
+ });
+diff --git a/eco-site-designs.js b/eco-site-designs.js
+index dc2a721..3adce8e 100644
+--- a/eco-site-designs.js
++++ b/eco-site-designs.js
+@@ -533,7 +533,7 @@
+     }
+   }
+ 
+-  function drawRiverBank({ctx,at,scale,tile,arms,layer,atlas}){
++  function drawRiverBank({ctx,at,scale,tile,layer,atlas}){
+     const d=drawing(ctx,at,scale,.5),{seed,shore}=tile;
+     const foliage=['#789368','#82965f','#7d9f6d'];
+     const blooms=['#c5a865','#d3cb78','#ab9bb6','#becd89'];
+@@ -548,16 +548,6 @@
+         d.fill(edge,'#597759');
+         d.line([uv(.04,.026),uv(.96,.026)],'#c7be9c',1.35);
+       }
+-      for(const [r,c] of arms){
+-        const bend=(seed%3-1)*.04;
+-        const path=[[.5,.5,0],[.5+r*.24-c*bend,.5+c*.24+r*bend,0],[.5+r*.5,.5+c*.5,0]];
+-        d.line(path,'rgba(81,81,50,.38)',13);
+-        d.line(path,'#9a7e60',10.4);d.line(path,'#c8aa76',8.45);
+-        for(const t of [.08,.19,.35,.43]){
+-          const off=bend*(1-Math.abs(t-.24)/.26),u=.5+r*t-c*off,v=.5+c*t+r*off;
+-          d.line([[u-c*.033,v+r*.033],[u+c*.033,v-r*.033]],'#ad9066',.62);
+-        }
+-      }
+     }else{
+       const boxes=[[40,11,211,176],[337,23,192,157],[39,220,225,132],[325,222,225,131]];
+       function sprite(index,u,v,width){
+diff --git a/eco-ui.js b/eco-ui.js
+index 1afbc26..e890fc2 100644
+--- a/eco-ui.js
++++ b/eco-ui.js
+@@ -567,6 +567,50 @@
+     const pointFormat = new Intl.NumberFormat('ko-KR');
+     const points = value => pointFormat.format(Number.isFinite(value) ? Math.floor(value) : 0);
+     const signedPoints = value => ((value || 0) >= 0 ? '+' : '−') + points(Math.abs(value || 0));
++    const percentFormat=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:1,style:'percent'});
++    function metricChip(kind,label,value,suffix=''){
++      return '<button type="button" class="chip eco-'+kind+'" data-eco-stat="'+kind+'" aria-haspopup="dialog" title="'+label+' 계산 방법 보기">'+label+' <b>'+points(value)+'</b>'+suffix+'</button>';
++    }
++    function metricRow(label,value){
++      return '<li><span>'+label+'</span><b>'+value+'</b></li>';
++    }
++    function guide(id,title,content){
++      return '<section class="eco-happiness-guide" aria-labelledby="'+id+'"><h3 id="'+id+'">'+title+'</h3>'+content+'</section>';
++    }
++    function populationStat(){
++      const p=model.population(state());
++      return '<p>현재 인구 <strong>'+points(p.total)+'명</strong></p><ul class="eco-stat-list">'+
++        metricRow('단독 주택 '+points(p.homes)+'곳 × 4명',points(p.homes*4)+'명')+
++        metricRow('아파트 '+points(p.apartments)+'곳 × 40명',points(p.apartments*40)+'명')+
++        metricRow('전체 수용 인원',points(p.capacity)+'명')+
++        metricRow('현재 입주율',percentFormat.format(p.occupancy))+'</ul>'+
++        guide('eco-population-formula','인구 계산식',
++          '<p><strong>인구 = 수용 인원 × 입주율</strong><br>계산한 뒤 소수점 이하는 버려요.</p>'+
++          '<p><strong>입주율 = 35% + 65% × (1 − e<sup>−행복 지수 ÷ 1,000</sup>)</strong><br>행복 지수가 0보다 낮으면 0으로 계산해요. 행복 지수가 높아지면 입주율은 100%에 가까워져요.</p>'+
++          '<p>준공된 주택이나 아파트가 늘거나 입주율이 오르면 인구가 늘어요. 주거 시설을 줄이거나 입주율이 떨어지면 인구도 줄 수 있어요.</p>');
++    }
++    function budgetStat(){
++      const s=state(),income=model.incomeRate(s,env());
++      return '<p>현재 시 예산 <strong>'+points(s.money)+'</strong></p><ul class="eco-stat-list">'+
++        metricRow('현재 세금 수입',points(income)+'/초')+
++        metricRow('이 동네의 누적 세금 수입',points(s.eco?.totalIncome))+'</ul>'+
++        guide('eco-budget-formula','시 예산 계산식',
++          '<p><strong>새 시 예산 = 이전 시 예산 + 세금 수입 + 환급액 − 지출액</strong></p>'+
++          '<p>새 동네는 시 예산 10,000으로 시작해요. 실제로 플레이한 시간 1초마다 초당 세금 수입만큼 예산이 늘어요.</p>'+
++          '<p>시설을 설치하거나 건물을 보완하고, 도로·노선·하천 등을 놓으면 표시된 비용만큼 예산을 써요.</p>'+
++          '<p>시설을 지우면 실제 건설비의 절반을 소수점 이하를 버려 돌려받아요. 경로와 타일을 지우거나 해제할 수 있는 건물 보완을 해제하면 실제 지불한 금액을 돌려받아요.</p>');
++    }
++    function incomeStat(){
++      const {rate,groups}=model.incomeBreakdown(state(),env());
++      return '<p>현재 세금 수입 <strong>'+points(rate)+'/초</strong></p><ul class="eco-stat-list">'+
++        groups.map(group=>'<li><span><strong>'+esc(group.name)+'</strong><small>세금이 들어오는 시설 '+
++          points(group.active)+'곳 / 준공 '+points(group.completed)+'곳 · 한 곳당 '+points(group.perSecond)+
++          '/초</small></span><b>'+points(group.rate)+'/초</b></li>').join('')+'</ul>'+
++        guide('eco-income-formula','세금 수입 계산식',
++          '<p><strong>초당 세금 수입 = 전기와 물을 모두 공급받는 생산 시설의 초당 수입을 더한 값</strong></p>'+
++          '<p>상점과 도시 농장은 한 곳당 초당 1, 회사와 스마트팜은 한 곳당 초당 2를 더해요. 준공된 시설에 전기와 물이 함께 공급되면 수입이 늘고, 공급이 끊기거나 시설을 없애면 그 시설의 수입이 빠져요.</p>'+
++          '<p><strong>이번에 들어온 세금 = 초당 세금 수입 × 실제 플레이한 시간(초)</strong></p>');
++    }
+     function updateCityStat(rules) {
+       const heading = one(cityStatDialog, 'h2');
+       const body = one(cityStatDialog, '[data-eco-stat-body]');
+@@ -575,6 +619,14 @@
+         heading.textContent = '시장님 칭호 단계';
+         html = '<p>현재 칭호 <strong>' + esc(rules.title || '칭호 없음') + '</strong> · 도시 최고 행복 지수 <strong>' + points(rules.peak) + '점</strong></p><ol class="eco-stat-list">' +
+           (rules.titles || []).map((level, i) => '<li><span><strong>' + (i + 1) + '단계 · ' + esc(level.name) + '</strong><small>도시 최고 행복 지수 ' + points(level.score) + '점 이상</small></span><b>' + (rules.peak >= level.score ? '달성' : '미달성') + '</b></li>').join('') + '</ol>';
++      } else if(statKind==='population'||statKind==='budget'||statKind==='income'){
++        const summaries={
++          population:{title:'인구',render:populationStat},
++          budget:{title:'시 예산',render:budgetStat},
++          income:{title:'세금 수입',render:incomeStat}
++        };
++        heading.textContent=summaries[statKind].title;
++        html=summaries[statKind].render();
+       } else {
+         heading.textContent = '행정동별 행복 지수';
+         html = '<p>도시 전체 <strong>' + points(rules.score) + '점</strong> · 분당 ' + signedPoints(rules.rate) + '점</p><ul class="eco-stat-list">' +
+@@ -614,8 +666,8 @@
+       const eco = s.eco || {};
+       const rotation = ((Math.floor(Number(eco.viewRotation) || 0) % 4) + 4) % 4;
+       const season = ["봄","여름","가을","겨울"][((Math.floor(Number(eco.seasonIndex) || 0) % 4) + 4) % 4];
+-      const populationText = population ? '<span class="chip eco-population" title="단독 주택 ' + esc(population.homes) + '곳 · 아파트 ' + esc(population.apartments) + '곳 · 수용 인원 ' + esc(population.capacity) + '명 · 입주율 ' + esc(Math.round(Number(population.occupancy || 0) * 100)) + '%">인구 <b>' + esc(population.total) + '</b>명</span>' : '';
+-      const text = populationText + '<span class="chip">시 예산 <b>' + esc(Number.isFinite(s.money) ? Math.floor(s.money) : '—') + '</b></span>' + (Number.isFinite(income) ? '<span class="chip eco-income" title="전기와 물을 공급받는 생산 시설의 초당 세금 수입">세금 수입 <b>' + esc(income) + '</b>/초</span>' : '') + '<button type="button" class="chip eco-happiness" data-eco-stat="happiness" aria-haspopup="dialog" title="행정동별 점수와 행복 지수 계산식을 볼 수 있어요.">행복 지수 <b data-eco-happiness-score>' + esc(score) + '</b><span class="eco-happiness-rate' + (rate < 0 ? ' is-negative' : '') + '" data-eco-happiness-rate>' + (rate >= 0 ? '+' : '−') + esc(Math.abs(rate)) + '/분</span></button><button type="button" class="chip eco-mayor-title" data-eco-stat="title" aria-haspopup="dialog" title="최고 행복 지수에 따라 받은 칭호는 계속 유지돼요." data-eco-mayor-title>' + esc(rules.title || '칭호 없음') + '</button><span class="chip eco-season">계절 <b>' + season + '</b></span><span class="chip eco-view-angle" title="시점 회전으로 지도를 다른 방향에서 볼 수 있어요.">시점 <b>' + rotation * 90 + '°</b></span>';
++      const populationText = population ? metricChip('population','인구',population.total,'명') : '';
++      const text = populationText + '' + metricChip('budget','시 예산',s.money) + (Number.isFinite(income) ? metricChip('income','세금 수입',income,'/초') : '') + '<button type="button" class="chip eco-happiness" data-eco-stat="happiness" aria-haspopup="dialog" title="행정동별 점수와 행복 지수 계산식을 볼 수 있어요.">행복 지수 <b data-eco-happiness-score>' + esc(score) + '</b><span class="eco-happiness-rate' + (rate < 0 ? ' is-negative' : '') + '" data-eco-happiness-rate>' + (rate >= 0 ? '+' : '−') + esc(Math.abs(rate)) + '/분</span></button><button type="button" class="chip eco-mayor-title" data-eco-stat="title" aria-haspopup="dialog" title="최고 행복 지수에 따라 받은 칭호는 계속 유지돼요." data-eco-mayor-title>' + esc(rules.title || '칭호 없음') + '</button><span class="chip eco-season">계절 <b>' + season + '</b></span><span class="chip eco-view-angle" title="시점 회전으로 지도를 다른 방향에서 볼 수 있어요.">시점 <b>' + rotation * 90 + '°</b></span>';
+       if (statsText !== text || !stats.querySelector('[data-eco-stat]')) {
+         const focused = stats.contains(document.activeElement) && document.activeElement.dataset.ecoStat;
+         statsText = text;
+diff --git a/index.html b/index.html
+index 43b9bd9..64db6de 100644
+--- a/index.html
++++ b/index.html
+@@ -334,7 +334,7 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ }
+ @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+ </style><style id="eco-student-surface">html body #g4misbox,html body .hud #bdg,html body .hud #lv,html body .hud .xpbar{display:none!important}@media(max-width:1000px){html body .app>.hud{flex-wrap:wrap!important}html body .hud #stats{order:10;flex:1 0 100%;justify-content:flex-start;gap:4px}html body .app>.hud .brand{font-size:16px}}</style>
+-<link rel="stylesheet" href="eco-project.css?v=city-facilities-1">
++<link rel="stylesheet" href="eco-project.css?v=city-metrics-1">
+ 
+ <div class="app">
+   <header class="hud">
+@@ -383,21 +383,21 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
+ <div class="veil" id="veil" hidden><div class="modal" id="modal" role="dialog" aria-modal="true"></div></div>
+ 
+ <script src="startup-map-b2b7225d1624.js"></script>
+-<script src="eco-model.js?v=city-facilities-1"></script>
++<script src="eco-model.js?v=city-metrics-1"></script>
+ <script src="eco-world.js?v=city-transit-1"></script>
+ <script src="eco-runtime.js?v=20261211-2"></script>
+ <script src="eco-towns.js?v=city-expansion-1"></script>
+ <script src="eco-facility-light.js?v=city-facilities-1"></script>
+-<script src="eco-site-designs.js?v=city-facilities-1"></script>
++<script src="eco-site-designs.js?v=city-metrics-1"></script>
+ <script src="eco-photo-assets.js?v=city-streets-1"></script>
+ <script src="eco-art.js?v=city-facilities-1"></script>
+-<script src="eco-riverpark.js?v=city-transit-1"></script>
++<script src="eco-riverpark.js?v=city-metrics-1"></script>
+ <script src="eco-rules.js?v=city-streets-1"></script>
+-<script src="eco-ui.js?v=city-facilities-1"></script>
++<script src="eco-ui.js?v=city-metrics-1"></script>
+ <script src="eco-signals.js?v=city-transit-1"></script>
+ <script src="eco-active-lanes.js?v=city-civic-1"></script>
+ <script src="eco-traffic.js?v=city-transit-1"></script>
+-<script src="eco-adapter.js?v=city-transit-1"></script>
++<script src="eco-adapter.js?v=city-metrics-1"></script>
+ <script src="eco-music.js?v=20261211-2"></script>
+ <script src="firebase-config.js?v=20261211-2"></script>
+ <script>

@@ -104,6 +104,11 @@ jobs:
         run: |
           git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-facilities.patch
           git -c core.autocrlf=false apply --directory=_site .github/patches/city-facilities.patch
+      - name: Add city calculations and continuous riverside trails
+        shell: bash
+        run: |
+          git -c core.autocrlf=false apply --check --directory=_site .github/patches/city-metrics.patch
+          git -c core.autocrlf=false apply --directory=_site .github/patches/city-metrics.patch
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload student app
